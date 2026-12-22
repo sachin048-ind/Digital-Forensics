@@ -280,10 +280,21 @@ const CONFIG = {
   },
   SUBMISSION: {
     MAX_ATTEMPTS: 3,
-    SCORE_START: 1000,
+    SCORE_START: 0,
     WIN_BONUS: 500,
     WRONG_SCORE_PENALTY: 150,
     WRONG_TIME_PENALTY: 10,
+  },
+  SCORING: {
+    COLLECT_REAL: 100,
+    COLLECT_DECOY: 25,
+    ANALYZE_REAL: 150,
+    ANALYZE_DECOY_PENALTY: 75,
+    COMBO_BONUS: 25,
+    SPEED_PAR_SECONDS: 120,
+    SPEED_PER_SEC: 4,
+    ACCURACY_FIRST_TRY: 300,
+    ACCURACY_PER_ATTEMPT_LEFT: 100,
   },
 };
 
@@ -322,7 +333,18 @@ const state = {
   fpsFrames: 0,
   showDebugFps: false,
   level: 1,
-  score: 1000,
+  score: 0,
+  combo: 0,
+  scoreBreakdown: {
+    collect: 0,
+    analyze: 0,
+    decoyPenalty: 0,
+    wrongPenalty: 0,
+    speedBonus: 0,
+    accuracyBonus: 0,
+    winBonus: 0,
+  },
+  popups: [],
   timer: 0,
   streams: [],
   inventory: [],
@@ -454,6 +476,40 @@ function clearPlayerPath() {
   return true;
 }
 
+function spawnScorePopup(text, x, y, color = CONFIG.COLORS.neonGreen) {
+  state.popups.push({
+    text,
+    x,
+    y,
+    vy: -42,
+    color,
+    life: 0,
+    duration: 1.15,
+  });
+}
+
+function addScore(delta, x, y, customLabel = null) {
+  state.score = Math.max(0, state.score + delta);
+  const sign = delta >= 0 ? "+" : "";
+  const label = customLabel || `${sign}${delta}`;
+  const color = delta >= 0 ? CONFIG.COLORS.neonGreen : CONFIG.COLORS.red;
+  if (typeof x === "number" && typeof y === "number") {
+    spawnScorePopup(label, x, y, color);
+  }
+}
+
+function updatePopups(dt) {
+  for (let i = state.popups.length - 1; i >= 0; i--) {
+    const p = state.popups[i];
+    p.life += dt;
+    p.y += p.vy * dt;
+    p.vy *= Math.exp(-1.8 * dt);
+    if (p.life >= p.duration) {
+      state.popups.splice(i, 1);
+    }
+  }
+}
+
 function submitPath() {
   if (state.gameState !== GAME_STATE.PLAYING) return false;
   if (state.playerPath.length === 0) {
@@ -475,8 +531,25 @@ function submitPath() {
   }
 
   if (mismatchIdx === -1 && state.playerPath.length === expected.length) {
-    // Exact match -> WIN with success animation along the path!
-    state.score += CONFIG.SUBMISSION.WIN_BONUS;
+    // Exact match -> calculate bonuses & WIN with success animation along the path!
+    const speedBonus = Math.max(
+      0,
+      Math.round((CONFIG.SCORING.SPEED_PAR_SECONDS - state.timer) * CONFIG.SCORING.SPEED_PER_SEC)
+    );
+    const accuracyBonus =
+      state.attemptsLeft === CONFIG.SUBMISSION.MAX_ATTEMPTS
+        ? CONFIG.SCORING.ACCURACY_FIRST_TRY
+        : state.attemptsLeft * CONFIG.SCORING.ACCURACY_PER_ATTEMPT_LEFT;
+    const winBonus = CONFIG.SUBMISSION.WIN_BONUS;
+
+    state.scoreBreakdown.winBonus = winBonus;
+    state.scoreBreakdown.speedBonus = speedBonus;
+    state.scoreBreakdown.accuracyBonus = accuracyBonus;
+
+    addScore(winBonus, 340, 260, `PATH MATCH +${winBonus}`);
+    if (speedBonus > 0) addScore(speedBonus, 340, 290, `SPEED +${speedBonus}`);
+    addScore(accuracyBonus, 340, 320, `ACCURACY +${accuracyBonus}`);
+
     state.wrongStepIndex = -1;
     state.wrongFeedback = "";
     state.winAnimProgress = 0;
@@ -484,8 +557,11 @@ function submitPath() {
     return true;
   }
 
-  // Wrong submission: subtract score, apply time penalty, decrement attempts
-  state.score = Math.max(0, state.score - CONFIG.SUBMISSION.WRONG_SCORE_PENALTY);
+  // Wrong submission: subtract score, reset combo, apply time penalty, decrement attempts
+  const penalty = CONFIG.SUBMISSION.WRONG_SCORE_PENALTY;
+  state.scoreBreakdown.wrongPenalty += penalty;
+  state.combo = 0;
+  addScore(-penalty, 340, 240, `-${penalty}`);
   state.timer += CONFIG.SUBMISSION.WRONG_TIME_PENALTY;
   state.attemptsLeft = Math.max(0, state.attemptsLeft - 1);
 
@@ -507,7 +583,7 @@ function submitPath() {
   }
 
   showToast(
-    `${state.wrongFeedback}  |  -${CONFIG.SUBMISSION.WRONG_SCORE_PENALTY} PTS, +${CONFIG.SUBMISSION.WRONG_TIME_PENALTY}s`,
+    `${state.wrongFeedback}  |  -${penalty} PTS, +${CONFIG.SUBMISSION.WRONG_TIME_PENALTY}s`,
     CONFIG.COLORS.red,
     2.4
   );
@@ -598,6 +674,17 @@ function initEvidence(levelId = state.level) {
 
   clues = [];
   state.score = CONFIG.SUBMISSION.SCORE_START;
+  state.combo = 0;
+  state.scoreBreakdown = {
+    collect: 0,
+    analyze: 0,
+    decoyPenalty: 0,
+    wrongPenalty: 0,
+    speedBonus: 0,
+    accuracyBonus: 0,
+    winBonus: 0,
+  };
+  state.popups = [];
   state.inventory = [];
   state.selectedSlot = 0;
   state.analysis = null;
@@ -716,11 +803,28 @@ function updateAnalysis(dt) {
     if (item) {
       item.analyzed = true;
       recordClueFromEvidence(item);
-      showToast(
-        item.isReal ? "CLUE LOGGED: REAL THREAT" : "No malicious activity found",
-        item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted,
-        1.6
-      );
+      const px = CONFIG.CONSOLE.X + CONFIG.CONSOLE.W / 2;
+      const py = CONFIG.CONSOLE.Y + 130;
+      if (item.isReal) {
+        state.combo += 1;
+        const pts =
+          CONFIG.SCORING.ANALYZE_REAL +
+          Math.max(0, state.combo - 1) * CONFIG.SCORING.COMBO_BONUS;
+        state.scoreBreakdown.analyze += pts;
+        addScore(
+          pts,
+          px,
+          py,
+          state.combo > 1 ? `+${pts} (x${state.combo})` : `+${pts}`
+        );
+        showToast("CLUE LOGGED: REAL THREAT", CONFIG.COLORS.red, 1.6);
+      } else {
+        const pen = CONFIG.SCORING.ANALYZE_DECOY_PENALTY;
+        state.combo = 0;
+        state.scoreBreakdown.decoyPenalty += pen;
+        addScore(-pen, px, py, `DECOY -${pen}`);
+        showToast("No malicious activity found", CONFIG.COLORS.muted, 1.6);
+      }
     }
     state.analysis = null;
   }
@@ -792,6 +896,13 @@ function collectEvidence(item) {
 
   item.collected = true;
   state.inventory.push(item);
+
+  // Scoring for collecting evidence (do not reveal isReal via popup text)
+  const pts = item.isReal
+    ? CONFIG.SCORING.COLLECT_REAL
+    : CONFIG.SCORING.COLLECT_DECOY;
+  state.scoreBreakdown.collect += pts;
+  addScore(pts, item.x, item.y - 16, `+${pts}`);
 
   state.pickupAnims.push({
     type: item.type,
@@ -1278,6 +1389,7 @@ function update(dt) {
     updateStreams(dt);
     updateLinks(dt);
     updatePickupAnims(dt);
+    updatePopups(dt);
   }
 
   switch (state.gameState) {
@@ -2550,6 +2662,27 @@ function renderToast() {
   ctx.restore();
 }
 
+function renderPopups() {
+  if (!state.popups.length) return;
+  ctx.save();
+  ctx.font = "bold 14px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  for (const p of state.popups) {
+    const t = Math.min(Math.max(p.life / p.duration, 0), 1);
+    const alpha = 1 - Math.pow(t, 1.7);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = "rgba(3, 6, 10, 0.72)";
+    ctx.fillText(p.text, p.x + 1, p.y + 1);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 function renderStateScreen() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -2561,8 +2694,76 @@ function renderStateScreen() {
     return;
   }
 
-  ctx.fillStyle = "rgba(3, 6, 10, 0.58)";
+  ctx.fillStyle = "rgba(3, 6, 10, 0.68)";
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+  if (state.gameState === GAME_STATE.WIN) {
+    const cardW = 420;
+    const cardH = 300;
+    const cardX = cx - cardW / 2;
+    const cardY = cy - cardH / 2;
+
+    traceRoundedRect(cardX, cardY, cardW, cardH, 10);
+    ctx.fillStyle = "rgba(6, 12, 21, 0.94)";
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.COLORS.neonGreen;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = CONFIG.COLORS.neonGreen;
+    ctx.font = "bold 24px ui-monospace, Consolas, monospace";
+    ctx.fillText("CASE SOLVED", cx, cardY + 34);
+
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    ctx.fillText(
+      `Time: ${state.timer.toFixed(1)}s  |  Attempts Left: ${state.attemptsLeft}/${CONFIG.SUBMISSION.MAX_ATTEMPTS}`,
+      cx,
+      cardY + 58
+    );
+
+    const b = state.scoreBreakdown;
+    const rows = [
+      ["Evidence Collected", `+${b.collect}`, CONFIG.COLORS.text],
+      ["Real Analysis + Combo", `+${b.analyze}`, CONFIG.COLORS.neonGreen],
+      ["Path Match Bonus", `+${b.winBonus}`, CONFIG.COLORS.cyan],
+      ["Speed Bonus", `+${b.speedBonus}`, CONFIG.COLORS.cyan],
+      ["Accuracy Bonus", `+${b.accuracyBonus}`, CONFIG.COLORS.cyan],
+      ["Decoy Penalties", `-${b.decoyPenalty}`, b.decoyPenalty > 0 ? CONFIG.COLORS.red : CONFIG.COLORS.muted],
+      ["Wrong Submissions", `-${b.wrongPenalty}`, b.wrongPenalty > 0 ? CONFIG.COLORS.red : CONFIG.COLORS.muted],
+    ];
+
+    let ry = cardY + 90;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    for (const [label, val, col] of rows) {
+      ctx.textAlign = "left";
+      ctx.fillStyle = CONFIG.COLORS.muted;
+      ctx.fillText(label, cardX + 34, ry);
+      ctx.textAlign = "right";
+      ctx.fillStyle = col;
+      ctx.fillText(val, cardX + cardW - 34, ry);
+      ry += 22;
+    }
+
+    // Divider
+    ctx.strokeStyle = CONFIG.COLORS.border;
+    ctx.beginPath();
+    ctx.moveTo(cardX + 34, ry + 2);
+    ctx.lineTo(cardX + cardW - 34, ry + 2);
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = CONFIG.COLORS.text;
+    ctx.font = "bold 15px ui-monospace, Consolas, monospace";
+    ctx.fillText("FINAL SCORE", cardX + 34, ry + 26);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = CONFIG.COLORS.neonGreen;
+    ctx.font = "bold 18px ui-monospace, Consolas, monospace";
+    ctx.fillText(`${state.score}`, cardX + cardW - 34, ry + 26);
+
+    return;
+  }
 
   ctx.fillStyle = CONFIG.COLORS.accent;
   ctx.font = "bold 28px ui-monospace, Consolas, monospace";
@@ -2636,6 +2837,7 @@ function render() {
     renderInventoryBar();
   }
   renderToast();
+  renderPopups();
   renderStateScreen();
   renderDebugFps();
 }
