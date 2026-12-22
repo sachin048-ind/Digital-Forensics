@@ -139,6 +139,8 @@ const CONFIG = {
           offsetX: -12,
           offsetY: 112,
           isReal: true,
+          timestamp: "02:14:07",
+          severity: "MEDIUM",
           clueText: "SMTP log: phishing attachment opened on Workstation",
           pointsToNode: "workstation",
         },
@@ -149,6 +151,8 @@ const CONFIG = {
           offsetX: 162,
           offsetY: -20,
           isReal: true,
+          timestamp: "02:16:42",
+          severity: "HIGH",
           clueText: "dropper.bin beaconed through Firewall rule #14",
           pointsToNode: "firewall",
         },
@@ -159,6 +163,8 @@ const CONFIG = {
           offsetX: 158,
           offsetY: 102,
           isReal: true,
+          timestamp: "02:19:15",
+          severity: "HIGH",
           clueText: "Unusual TCP/5432 burst routed to Database",
           pointsToNode: "database",
         },
@@ -169,6 +175,8 @@ const CONFIG = {
           offsetX: 166,
           offsetY: -18,
           isReal: true,
+          timestamp: "02:23:58",
+          severity: "CRITICAL",
           clueText: "Stolen svc_db creds staged dump on File Server",
           pointsToNode: "fileserver",
         },
@@ -179,6 +187,8 @@ const CONFIG = {
           offsetX: 146,
           offsetY: 112,
           isReal: true,
+          timestamp: "02:27:31",
+          severity: "CRITICAL",
           clueText: "exfil.7z pulled via elevated session from Admin PC",
           pointsToNode: "admin",
         },
@@ -190,6 +200,8 @@ const CONFIG = {
           offsetX: 166,
           offsetY: -18,
           isReal: false,
+          timestamp: "01:58:12",
+          severity: "LOW",
           clueText: "Routine TLS health-check to Firewall (benign)",
           pointsToNode: "firewall",
         },
@@ -200,6 +212,8 @@ const CONFIG = {
           offsetX: 168,
           offsetY: -20,
           isReal: false,
+          timestamp: "02:05:44",
+          severity: "LOW",
           clueText: "Scheduled AV signature sync from File Server",
           pointsToNode: "fileserver",
         },
@@ -210,6 +224,8 @@ const CONFIG = {
           offsetX: 166,
           offsetY: 98,
           isReal: false,
+          timestamp: "02:10:03",
+          severity: "LOW",
           clueText: "Verified DBA backup job from Admin PC",
           pointsToNode: "admin",
         },
@@ -315,6 +331,7 @@ const state = {
 let nodes = [];
 let links = [];
 let evidence = [];
+let clues = [];
 
 const player = {
   x: CONFIG.PLAYER.START_X,
@@ -362,6 +379,7 @@ function initNodes() {
     w: def.w,
     h: def.h,
     compromised: Boolean(def.compromised),
+    highlighted: false,
     evidenceIds: Array.isArray(def.evidenceIds) ? [...def.evidenceIds] : [],
   }));
 }
@@ -399,6 +417,7 @@ function initEvidence(levelId = state.level) {
   const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
   for (const node of nodes) {
     node.evidenceIds = [];
+    node.highlighted = false;
   }
 
   evidence = (levelCfg.evidence || []).map((def) => {
@@ -419,16 +438,54 @@ function initEvidence(levelId = state.level) {
       collected: false,
       analyzed: false,
       isReal: Boolean(def.isReal),
+      timestamp: def.timestamp || "00:00:00",
+      severity: def.severity || (def.isReal ? "HIGH" : "LOW"),
       clueText: def.clueText,
       pointsToNode: def.pointsToNode,
     };
   });
 
+  clues = [];
   state.inventory = [];
   state.selectedSlot = 0;
   state.analysis = null;
   state.nearbyEvidenceId = null;
   state.pickupAnims = [];
+}
+
+function getClueForEvidence(evidenceId) {
+  return clues.find((c) => c.evidenceId === evidenceId) || null;
+}
+
+function recordClueFromEvidence(item) {
+  if (!item || getClueForEvidence(item.id)) return null;
+
+  const srcNode = getNodeById(item.nodeId);
+  const dstNode = item.isReal ? getNodeById(item.pointsToNode) : null;
+
+  const clue = {
+    evidenceId: item.id,
+    timestamp: item.timestamp || "00:00:00",
+    source: srcNode ? srcNode.label : item.nodeId,
+    destination: item.isReal
+      ? dstNode
+        ? dstNode.label
+        : item.pointsToNode
+      : "None",
+    fromNodeId: item.nodeId,
+    toNodeId: item.isReal ? item.pointsToNode : null,
+    severity: item.isReal ? item.severity || "HIGH" : "NONE",
+    isReal: Boolean(item.isReal),
+    message: item.isReal ? item.clueText : "No malicious activity found",
+  };
+
+  clues.push(clue);
+
+  if (clue.isReal && dstNode) {
+    dstNode.highlighted = true;
+  }
+
+  return clue;
 }
 
 function getSelectedInventoryItem() {
@@ -442,13 +499,30 @@ function selectInventorySlot(index) {
 }
 
 function buildAnalysisText(item) {
-  const verdict = item.isReal ? "THREAT CONFIRMED" : "BENIGN DECOY";
+  const srcNode = getNodeById(item.nodeId);
+  const srcLabel = srcNode ? srcNode.label : item.nodeId;
+  const ts = item.timestamp || "00:00:00";
+
+  if (!item.isReal) {
+    return (
+      `TIME: ${ts}\n` +
+      `SRC:  ${srcLabel}\n` +
+      `DEST: None\n` +
+      `SEV:  NONE\n\n` +
+      `No malicious activity found`
+    );
+  }
+
   const targetNode = getNodeById(item.pointsToNode);
   const targetLabel = targetNode ? targetNode.label : item.pointsToNode;
-  if (item.isReal) {
-    return `${verdict}\n${item.clueText}\n-> Link target: ${targetLabel}`;
-  }
-  return `${verdict}\n${item.clueText}\n-> Ignore (false lead)`;
+  const sev = item.severity || "HIGH";
+  return (
+    `TIME: ${ts}\n` +
+    `SRC:  ${srcLabel}\n` +
+    `DEST: ${targetLabel}\n` +
+    `SEV:  ${sev}\n\n` +
+    `${item.clueText}`
+  );
 }
 
 function startAnalysis() {
@@ -484,10 +558,11 @@ function updateAnalysis(dt) {
     const item = state.inventory.find((e) => e.id === a.itemId);
     if (item) {
       item.analyzed = true;
+      recordClueFromEvidence(item);
       showToast(
-        item.isReal ? "ANALYSIS: REAL THREAT" : "ANALYSIS: BENIGN DECOY",
+        item.isReal ? "CLUE LOGGED: REAL THREAT" : "No malicious activity found",
         item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted,
-        1.5
+        1.6
       );
     }
     state.analysis = null;
@@ -1114,6 +1189,71 @@ function renderLinks(alpha = 1) {
 }
 
 /* ==========================================================================
+   REVEALED CLUE ARROWS
+   ========================================================================== */
+function renderClueArrows(alpha = 1) {
+  if (!clues.length) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  for (const clue of clues) {
+    if (!clue.isReal || !clue.fromNodeId || !clue.toNodeId) continue;
+    const fromNode = getNodeById(clue.fromNodeId);
+    const toNode = getNodeById(clue.toNodeId);
+    if (!fromNode || !toNode) continue;
+
+    const a = getNodeCenter(fromNode);
+    const b = getNodeCenter(toNode);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+
+    const ux = dx / len;
+    const uy = dy / len;
+
+    // Trim arrow slightly so it begins/ends cleanly near the node borders
+    const startX = a.x + ux * 52;
+    const startY = a.y + uy * 42;
+    const endX = b.x - ux * 56;
+    const endY = b.y - uy * 46;
+
+    // Faint dotted shaft
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 176, 32, 0.58)";
+    ctx.lineWidth = 2.25;
+    ctx.setLineDash([4, 6]);
+    ctx.lineDashOffset = -state.elapsed * 22;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    ctx.restore();
+
+    // Arrowhead at destination end
+    const angle = Math.atan2(dy, dx);
+    const headLen = 10;
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 176, 32, 0.8)";
+    ctx.beginPath();
+    ctx.moveTo(endX, endY);
+    ctx.lineTo(
+      endX - headLen * Math.cos(angle - Math.PI / 6),
+      endY - headLen * Math.sin(angle - Math.PI / 6)
+    );
+    ctx.lineTo(
+      endX - headLen * Math.cos(angle + Math.PI / 6),
+      endY - headLen * Math.sin(angle + Math.PI / 6)
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/* ==========================================================================
    NETWORK NODES
    ========================================================================== */
 function traceRoundedRect(x, y, w, h, r) {
@@ -1276,6 +1416,18 @@ function renderNodes(alpha = 1) {
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 1.75;
     ctx.stroke();
+
+    // Highlight pulsing ring when real evidence points to this node
+    if (node.highlighted) {
+      const pulse = (Math.sin(state.elapsed * 4.5) + 1) * 0.5;
+      ctx.save();
+      ctx.strokeStyle = CONFIG.COLORS.amber;
+      ctx.globalAlpha = alpha * (0.45 + pulse * 0.45);
+      ctx.lineWidth = 2.25;
+      traceRoundedRect(node.x - 5, node.y - 5, node.w + 10, node.h + 10, r + 4);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Subtle inner top highlight bar
     traceRoundedRect(node.x + 6, node.y + 6, node.w - 12, 3, 1.5);
@@ -1747,6 +1899,7 @@ function renderConsolePanel(alpha = 1) {
     ctx.font = "12px ui-monospace, Consolas, monospace";
     drawWrappedText(typed + cursor, contentX, curY, contentW, 18);
   } else if (item.analyzed) {
+    const clue = getClueForEvidence(item.id);
     const badgeColor = item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted;
     ctx.fillStyle = badgeColor;
     ctx.font = "bold 11px ui-monospace, Consolas, monospace";
@@ -1763,11 +1916,50 @@ function renderConsolePanel(alpha = 1) {
     ctx.moveTo(contentX, curY);
     ctx.lineTo(contentX + contentW, curY);
     ctx.stroke();
-    curY += 14;
+    curY += 12;
 
-    ctx.fillStyle = item.isReal ? CONFIG.COLORS.text : CONFIG.COLORS.muted;
-    ctx.font = "12px ui-monospace, Consolas, monospace";
-    drawWrappedText(buildAnalysisText(item), contentX, curY, contentW, 18);
+    if (clue) {
+      const sevColor =
+        clue.severity === "CRITICAL"
+          ? CONFIG.COLORS.red
+          : clue.severity === "HIGH"
+          ? CONFIG.COLORS.amber
+          : clue.severity === "MEDIUM"
+          ? CONFIG.COLORS.cyan
+          : CONFIG.COLORS.muted;
+
+      const rows = [
+        ["TIME:", clue.timestamp, CONFIG.COLORS.text],
+        ["SRC:", clue.source, CONFIG.COLORS.text],
+        ["DEST:", clue.destination, clue.isReal ? CONFIG.COLORS.amber : CONFIG.COLORS.muted],
+        ["SEV:", clue.severity, sevColor],
+      ];
+
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      for (const [k, v, valColor] of rows) {
+        ctx.fillStyle = CONFIG.COLORS.muted;
+        ctx.fillText(k, contentX, curY);
+        ctx.fillStyle = valColor;
+        ctx.fillText(v, contentX + 46, curY);
+        curY += 18;
+      }
+
+      curY += 8;
+      ctx.strokeStyle = CONFIG.COLORS.border;
+      ctx.beginPath();
+      ctx.moveTo(contentX, curY);
+      ctx.lineTo(contentX + contentW, curY);
+      ctx.stroke();
+      curY += 12;
+
+      ctx.fillStyle = clue.isReal ? CONFIG.COLORS.text : CONFIG.COLORS.muted;
+      ctx.font = "12px ui-monospace, Consolas, monospace";
+      drawWrappedText(clue.message, contentX, curY, contentW, 18);
+    } else {
+      ctx.fillStyle = item.isReal ? CONFIG.COLORS.text : CONFIG.COLORS.muted;
+      ctx.font = "12px ui-monospace, Consolas, monospace";
+      drawWrappedText(buildAnalysisText(item), contentX, curY, contentW, 18);
+    }
   } else {
     ctx.fillStyle = CONFIG.COLORS.cyan;
     ctx.font = "bold 11px ui-monospace, Consolas, monospace";
@@ -1801,12 +1993,16 @@ function renderConsolePanel(alpha = 1) {
   }
 
   // Footer summary inside console
-  const analyzedCount = state.inventory.filter((e) => e.analyzed).length;
+  const realCluesCount = clues.filter((c) => c.isReal).length;
   ctx.fillStyle = CONFIG.COLORS.muted;
   ctx.font = "10px ui-monospace, Consolas, monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "bottom";
-  ctx.fillText(`ANALYZED: ${analyzedCount}/${state.inventory.length}`, contentX, Y + H - 10);
+  ctx.fillText(
+    `CLUES: ${clues.length}  (REAL: ${realCluesCount})`,
+    contentX,
+    Y + H - 10
+  );
 
   ctx.restore();
 }
@@ -1999,6 +2195,7 @@ function render() {
   const mapAlpha = state.gameState === GAME_STATE.MENU ? 0.55 : 1;
   renderBackground();
   renderLinks(mapAlpha);
+  renderClueArrows(mapAlpha);
   renderNodes(mapAlpha);
   renderEvidence(mapAlpha);
   renderPlayer(mapAlpha);
