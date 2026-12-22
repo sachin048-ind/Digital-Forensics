@@ -110,6 +110,34 @@ const CONFIG = {
       evidenceIds: [],
     },
   ],
+  LEVELS: {
+    1: {
+      id: 1,
+      name: "Training Network",
+      // Ordered chain of node IDs representing the attacker's intrusion path
+      intrusionPath: [
+        "email",
+        "workstation",
+        "firewall",
+        "database",
+        "fileserver",
+        "admin",
+      ],
+      // Extra legitimate-looking links so the full path isn't trivially obvious
+      decoyLinks: [
+        { from: "email", to: "firewall" },
+        { from: "firewall", to: "fileserver" },
+        { from: "workstation", to: "database" },
+        { from: "database", to: "admin" },
+      ],
+    },
+  },
+  LINK_STYLE: {
+    COLOR: "rgba(0, 229, 255, 0.34)",
+    GLOW: "rgba(0, 229, 255, 0.14)",
+    PACKET_COLOR: "#39ff88",
+    PACKET_RADIUS: 3.2,
+  },
 };
 
 /* ==========================================================================
@@ -153,6 +181,18 @@ const state = {
 };
 
 let nodes = [];
+let links = [];
+
+function getNodeById(id) {
+  return nodes.find((n) => n.id === id) || null;
+}
+
+function getNodeCenter(node) {
+  return {
+    x: node.x + node.w / 2,
+    y: node.y + node.h / 2,
+  };
+}
 
 function initNodes() {
   nodes = CONFIG.NODES.map((def) => ({
@@ -165,6 +205,35 @@ function initNodes() {
     compromised: Boolean(def.compromised),
     evidenceIds: Array.isArray(def.evidenceIds) ? [...def.evidenceIds] : [],
   }));
+}
+
+function initLinks(levelId = state.level) {
+  const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
+  const path = levelCfg.intrusionPath;
+  const built = [];
+
+  for (let i = 0; i < path.length - 1; i++) {
+    built.push({
+      from: path[i],
+      to: path[i + 1],
+      packets: [
+        { t: Math.random(), speed: 0.24 + Math.random() * 0.14 },
+        { t: (Math.random() + 0.5) % 1, speed: 0.24 + Math.random() * 0.14 },
+      ],
+    });
+  }
+
+  for (const decoy of levelCfg.decoyLinks) {
+    built.push({
+      from: decoy.from,
+      to: decoy.to,
+      packets: [
+        { t: Math.random(), speed: 0.2 + Math.random() * 0.16 },
+      ],
+    });
+  }
+
+  links = built;
 }
 
 function setGameState(nextState) {
@@ -413,12 +482,24 @@ function updateFps(rawDt) {
   }
 }
 
+function updateLinks(dt) {
+  for (const link of links) {
+    for (const pkt of link.packets) {
+      pkt.t += pkt.speed * dt;
+      if (pkt.t > 1) {
+        pkt.t -= 1;
+      }
+    }
+  }
+}
+
 function update(dt) {
   state.elapsed += dt;
   state.stateElapsed += dt;
 
   if (state.gameState !== GAME_STATE.PAUSED) {
     updateStreams(dt);
+    updateLinks(dt);
   }
 
   switch (state.gameState) {
@@ -466,6 +547,62 @@ function renderBackground() {
   ctx.drawImage(bgBaseCanvas, 0, 0);
   renderStreams();
   ctx.drawImage(bgOverlayCanvas, 0, 0);
+}
+
+/* ==========================================================================
+   NETWORK LINKS & DATA PACKETS
+   ========================================================================== */
+function renderLinks(alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  for (const link of links) {
+    const aNode = getNodeById(link.from);
+    const bNode = getNodeById(link.to);
+    if (!aNode || !bNode) continue;
+
+    const a = getNodeCenter(aNode);
+    const b = getNodeCenter(bNode);
+
+    // Subtle outer glow stroke
+    ctx.save();
+    ctx.strokeStyle = CONFIG.LINK_STYLE.GLOW;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp dashed core line
+    ctx.save();
+    ctx.strokeStyle = CONFIG.LINK_STYLE.COLOR;
+    ctx.lineWidth = 1.75;
+    ctx.setLineDash([7, 6]);
+    ctx.lineDashOffset = -state.elapsed * 18;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Animated data packets traveling from -> to
+    for (const pkt of link.packets) {
+      const px = a.x + (b.x - a.x) * pkt.t;
+      const py = a.y + (b.y - a.y) * pkt.t;
+
+      ctx.save();
+      ctx.shadowColor = CONFIG.COLORS.neonGreen;
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = CONFIG.LINK_STYLE.PACKET_COLOR;
+      ctx.beginPath();
+      ctx.arc(px, py, CONFIG.LINK_STYLE.PACKET_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
 }
 
 /* ==========================================================================
@@ -727,8 +864,10 @@ function renderDebugFps() {
 }
 
 function render() {
+  const mapAlpha = state.gameState === GAME_STATE.MENU ? 0.55 : 1;
   renderBackground();
-  renderNodes(state.gameState === GAME_STATE.MENU ? 0.55 : 1);
+  renderLinks(mapAlpha);
+  renderNodes(mapAlpha);
   renderStateScreen();
   renderDebugFps();
 }
@@ -756,6 +895,7 @@ function init() {
   buildStaticBackground();
   initStreams();
   initNodes();
+  initLinks(state.level);
   bindInput();
   requestAnimationFrame(loop);
 }
