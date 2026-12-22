@@ -1,3 +1,39 @@
+/**
+ * G0466: Digital Forensics
+ * Trace an intrusion across a network, from the Email Gateway to the Admin PC.
+ *
+ * HOW TO PLAY
+ *   Core loop: collect evidence -> analyze it -> build the path -> submit.
+ *   Real clues name the next hop; decoys cost points. The score and timer are
+ *   shown in the HUD.
+ *     Level 1, Training Network: 4 nodes, hints, no time limit, no hazards.
+ *     Level 2, Live Breach: 6 nodes, countdown, blocker bots that stun you,
+ *       make you drop unanalyzed evidence and corrupt evidence left near them.
+ *       Shields block hits for a few seconds.
+ *   When the inventory is full, picking up an item replaces the oldest analyzed
+ *   one (its clue stays logged).
+ *
+ * CONTROLS
+ *   Enter ................. start (menu) / submit path (playing)
+ *   WASD or arrows ........ move the drone
+ *   Click or drag map ..... fly to the pointer
+ *   E or click evidence ... collect (when close)
+ *   1-4 or click slot ..... select an inventory item
+ *   Space ................. analyze the selected item
+ *   Click a node .......... add it to the path (must link to the last one)
+ *   Backspace/right-click . undo the last path step
+ *   CLEAR / SUBMIT PATH ... on-screen buttons
+ *   P or Esc .............. pause / resume
+ *   K or speaker icon ..... mute
+ *   RESTART button ........ restart the current level
+ *   R / N / M ............. restart / next level / menu (end screens)
+ *
+ * WIN AND LOSE
+ *   Win:  submit the exact intrusion path.
+ *   Lose: the Level 2 timer reaches 0, or you use all submission attempts.
+ *
+ * All tuning values live in CONFIG below; LEVELS holds layout and clue text.
+ */
 "use strict";
 
 /* ==========================================================================
@@ -14,7 +50,8 @@ const GAME_STATE = Object.freeze({
 const CONFIG = {
   WIDTH: 960,
   HEIGHT: 640,
-  MAX_DT: 0.05,
+  MAX_DT: 0.05, // longest frame simulated; slower frames run in slow motion
+  MAX_STEP: 1 / 60, // longer frames are split so fast objects can't skip collisions
   COLORS: {
     bg: "#060b12",
     bgDeep: "#03060a",
@@ -48,68 +85,6 @@ const CONFIG = {
     H: 88,
     RADIUS: 10,
   },
-  NODES: [
-    {
-      id: "email",
-      label: "Email Gateway",
-      x: 56,
-      y: 150,
-      w: 132,
-      h: 88,
-      compromised: false,
-      evidenceIds: [],
-    },
-    {
-      id: "workstation",
-      label: "Workstation",
-      x: 56,
-      y: 360,
-      w: 132,
-      h: 88,
-      compromised: false,
-      evidenceIds: [],
-    },
-    {
-      id: "firewall",
-      label: "Firewall",
-      x: 274,
-      y: 150,
-      w: 132,
-      h: 88,
-      compromised: false,
-      evidenceIds: [],
-    },
-    {
-      id: "fileserver",
-      label: "File Server",
-      x: 492,
-      y: 150,
-      w: 132,
-      h: 88,
-      compromised: false,
-      evidenceIds: [],
-    },
-    {
-      id: "database",
-      label: "Database",
-      x: 274,
-      y: 360,
-      w: 132,
-      h: 88,
-      compromised: false,
-      evidenceIds: [],
-    },
-    {
-      id: "admin",
-      label: "Admin PC",
-      x: 492,
-      y: 360,
-      w: 132,
-      h: 88,
-      compromised: false,
-      evidenceIds: [],
-    },
-  ],
   EVIDENCE_STYLE: {
     RADIUS: 13,
     TYPES: {
@@ -132,8 +107,6 @@ const CONFIG = {
     BOTTOM: 572,
   },
   PLAYER: {
-    START_X: 122,
-    START_Y: 295,
     RADIUS: 14,
     ACCEL: 1700,
     MAX_SPEED: 310,
@@ -143,7 +116,6 @@ const CONFIG = {
     COLLECT_RADIUS: 48,
   },
   INVENTORY: {
-    MAX_ITEMS: 4,
     BAR_HEIGHT: 58,
     SLOT_W: 64,
     SLOT_H: 42,
@@ -154,7 +126,6 @@ const CONFIG = {
     Y: 112,
     W: 262,
     H: 458,
-    ANALYZE_DURATION: 1.8,
   },
   HUD: {
     HEIGHT: 62,
@@ -165,30 +136,56 @@ const CONFIG = {
     SUBMIT_BTN: { x: 676, y: 74, w: 262, h: 28 },
     PATH_BAR: { x: 24, y: 74, w: 508, h: 28 },
   },
-  SUBMISSION: {
-    MAX_ATTEMPTS: 3,
-    SCORE_START: 0,
-    WIN_BONUS: 500,
-    WRONG_SCORE_PENALTY: 150,
-    WRONG_TIME_PENALTY: 10,
-  },
   SCORING: {
     COLLECT_REAL: 100,
     COLLECT_DECOY: 25,
     ANALYZE_REAL: 150,
-    ANALYZE_DECOY_PENALTY: 75,
     COMBO_BONUS: 25,
-    SPEED_PAR_SECONDS: 120,
     SPEED_PER_SEC: 4,
     ACCURACY_FIRST_TRY: 300,
     ACCURACY_PER_ATTEMPT_LEFT: 100,
+    WIN_BONUS: 500,
+  },
+  /* Per-level difficulty. Inventory above 4 would need more number-key bindings. */
+  LEVEL_TUNING: {
+    1: {
+      // Gentle tutorial
+      timeLimit: null, // seconds; null counts up with no limit
+      maxAttempts: 5,
+      maxInventory: 4,
+      analyzeDuration: 1.2,
+      speedPar: 120, // speed bonus for every second under this
+      wrongScorePenalty: 50,
+      wrongTimePenalty: 0,
+      decoyPenalty: 25,
+      stunDuration: 1.0,
+      corruptionDelay: 8,
+      blockerSpeeds: [],
+      ranks: { S: 1850, A: 1650, B: 1350 },
+    },
+    2: {
+      // Medium
+      timeLimit: 120,
+      maxAttempts: 3,
+      maxInventory: 4,
+      analyzeDuration: 1.6,
+      speedPar: 120,
+      wrongScorePenalty: 150,
+      wrongTimePenalty: 10,
+      decoyPenalty: 75,
+      stunDuration: 1.2,
+      corruptionDelay: 9, // seconds of blocker contact that destroys evidence
+      blockerSpeeds: [100, 110, 115], // same order as LEVELS[1].blockers
+      ranks: { S: 2400, A: 2000, B: 1500 },
+    },
   },
   // Highest matching score wins; a lost case always gets LOSE_RANK
+  // Minimum scores are per level (LEVEL_TUNING); anything lower than B is a C
   RANKS: [
-    { rank: "S", minScore: 1800, color: "#ffb020" },
-    { rank: "A", minScore: 1400, color: "#39ff88" },
-    { rank: "B", minScore: 1000, color: "#00e5ff" },
-    { rank: "C", minScore: 0, color: "#e6f1ff" },
+    { rank: "S", color: "#ffb020" },
+    { rank: "A", color: "#39ff88" },
+    { rank: "B", color: "#00e5ff" },
+    { rank: "C", color: "#e6f1ff" },
   ],
   LOSE_RANK: { rank: "F", color: "#ff3b5c" },
   END_SCREEN: {
@@ -244,14 +241,16 @@ const CONFIG = {
     GLITCH_OFFSET: 28,
   },
   COLLISION: {
-    STUN_DURATION: 1.5,
     INVULN_DURATION: 2.5,
     GLITCH_DURATION: 0.55,
     HIT_SCORE_PENALTY: 100,
+    HIT_KNOCKBACK: 160,
+    SHIELD_KNOCKBACK: 130,
+    SHIELD_INVULN_DURATION: 0.35,
   },
   CORRUPTION: {
     RANGE_PAD: 14,
-    DELAY: 2.5, // seconds of blocker proximity to corrupt an evidence item
+    DECAY_PER_SEC: 0.01, // how fast progress heals once blockers leave
   },
   SHIELD: {
     RADIUS: 13,
@@ -267,7 +266,6 @@ const LEVELS = [
     id: 1,
     name: "Training Network",
     objective: "Trace Email Gateway -> Admin PC",
-    timeLimit: null, // No countdown: timer counts up and affects speed bonus
     showHints: true,
     hints: [
       "Collect evidence",
@@ -352,21 +350,16 @@ const LEVELS = [
     ],
     blockers: [],
     shields: [],
-    maxInventory: 4,
-    maxAttempts: 3,
-    analyzeDuration: 1.8,
+    ...CONFIG.LEVEL_TUNING[1],
   },
   {
     id: 2,
     name: "Live Breach",
     objective: "Trace Email Gateway -> Admin PC (5 steps)",
-    timeLimit: 120, // Countdown timer (seconds)
     showHints: false,
     hints: [],
     playerStart: { x: 122, y: 295 },
-    maxInventory: 3, // Smaller inventory for tighter routing
-    maxAttempts: 2,  // Fewer submission attempts
-    analyzeDuration: 1.3, // Faster analysis window
+    ...CONFIG.LEVEL_TUNING[2],
     nodes: [
       { id: "email", label: "Email Gateway", x: 56, y: 150, w: 132, h: 88, compromised: false, evidenceIds: [] },
       { id: "workstation", label: "Workstation", x: 56, y: 360, w: 132, h: 88, compromised: false, evidenceIds: [] },
@@ -489,7 +482,6 @@ const LEVELS = [
       {
         kind: "wiper",
         radius: 15,
-        speed: 125,
         path: [
           { x: 226, y: 140 },
           { x: 226, y: 470 },
@@ -498,7 +490,6 @@ const LEVELS = [
       {
         kind: "wiper",
         radius: 15,
-        speed: 138,
         path: [
           { x: 446, y: 470 },
           { x: 446, y: 140 },
@@ -507,7 +498,6 @@ const LEVELS = [
       {
         kind: "flood",
         radius: 16,
-        speed: 145,
         x: 340,
         y: 295,
         vx: 112,
@@ -526,18 +516,15 @@ function getLevelConfig(levelId = state.level) {
 }
 
 function getMaxInventory() {
-  const lvl = getLevelConfig(state.level);
-  return lvl.maxInventory || CONFIG.INVENTORY.MAX_ITEMS;
+  return getLevelConfig(state.level).maxInventory;
 }
 
 function getMaxAttempts() {
-  const lvl = getLevelConfig(state.level);
-  return lvl.maxAttempts || CONFIG.SUBMISSION.MAX_ATTEMPTS;
+  return getLevelConfig(state.level).maxAttempts;
 }
 
 function getAnalyzeDuration() {
-  const lvl = getLevelConfig(state.level);
-  return lvl.analyzeDuration || CONFIG.CONSOLE.ANALYZE_DURATION;
+  return getLevelConfig(state.level).analyzeDuration;
 }
 
 /* ==========================================================================
@@ -642,11 +629,6 @@ const state = {
   stateElapsed: 0,
   elapsed: 0,
   lastTime: 0,
-  dt: 0,
-  fps: 0,
-  fpsAccum: 0,
-  fpsFrames: 0,
-  showDebugFps: false,
   level: 1,
   score: 0,
   combo: 0,
@@ -670,7 +652,8 @@ const state = {
   wrongStepIndex: -1, // 0-based index of first wrong step, -1 if none
   wrongFeedback: "",
   loseReason: "",
-  introTime: 0, // PLAYING seconds since level load, drives panel slide-in
+  playTime: 0, // PLAYING seconds since level load; frozen while paused
+  cardTime: 0, // seconds the end card has been visible
   fadeStartedAt: -Infinity,
   toastStartedAt: 0,
   shakeUntil: 0,
@@ -693,8 +676,8 @@ let blockers = [];
 let shields = [];
 
 const player = {
-  x: CONFIG.PLAYER.START_X,
-  y: CONFIG.PLAYER.START_Y,
+  x: 0, // set by resetPlayer()
+  y: 0,
   vx: 0,
   vy: 0,
   radius: CONFIG.PLAYER.RADIUS,
@@ -709,10 +692,7 @@ const player = {
 
 function resetPlayer(levelId = state.level) {
   const levelCfg = getLevelConfig(levelId);
-  const start = levelCfg.playerStart || {
-    x: CONFIG.PLAYER.START_X,
-    y: CONFIG.PLAYER.START_Y,
-  };
+  const start = levelCfg.playerStart;
   player.x = start.x;
   player.y = start.y;
   player.vx = 0;
@@ -781,15 +761,11 @@ function initBlockers(levelId = state.level) {
     const hasPath = Array.isArray(def.path) && def.path.length >= 2;
     const startX = hasPath ? def.path[0].x : def.x ?? CONFIG.MAP_BOUNDS.LEFT + 80;
     const startY = hasPath ? def.path[0].y : def.y ?? CONFIG.MAP_BOUNDS.TOP + 80;
-    const speed = def.speed ?? 120;
-    let vx = def.vx ?? 0;
-    let vy = def.vy ?? 0;
-
-    if (!hasPath && vx === 0 && vy === 0) {
-      const angle = (Math.PI / 4) + i * 0.9;
-      vx = Math.cos(angle) * speed;
-      vy = Math.sin(angle) * speed;
-    }
+    const speed = levelCfg.blockerSpeeds[i];
+    // vx/vy in the layout only give a bouncing blocker its direction
+    const heading = Math.atan2(def.vy ?? 1, def.vx ?? 1);
+    const vx = hasPath ? 0 : Math.cos(heading) * speed;
+    const vy = hasPath ? 0 : Math.sin(heading) * speed;
 
     return {
       x: startX,
@@ -825,7 +801,8 @@ function loadLevel(levelId = 1) {
   state.timer = levelCfg.timeLimit ? levelCfg.timeLimit : 0;
   state.stateElapsed = 0;
   state.loseReason = "";
-  state.introTime = 0;
+  state.playTime = 0;
+  state.cardTime = 0;
   state.shakeUntil = 0;
   state.shakeDuration = 0;
   state.shakeMagnitude = 0;
@@ -882,7 +859,7 @@ function getEndStats() {
     analyzed: evidence.filter((e) => e.analyzed).length,
     totalEvidence: evidence.length,
     rank: won
-      ? CONFIG.RANKS.find((r) => state.score >= r.minScore)
+      ? CONFIG.RANKS.find((r) => state.score >= (getLevelConfig(state.level).ranks[r.rank] ?? 0))
       : CONFIG.LOSE_RANK,
   };
 }
@@ -1047,13 +1024,17 @@ function submitPath() {
     // Exact match -> calculate bonuses & WIN with success animation along the path!
     const speedBonus = Math.max(
       0,
-      Math.round((CONFIG.SCORING.SPEED_PAR_SECONDS - getElapsedLevelTime()) * CONFIG.SCORING.SPEED_PER_SEC)
+      Math.round((levelCfg.speedPar - getElapsedLevelTime()) * CONFIG.SCORING.SPEED_PER_SEC)
     );
     const accuracyBonus =
       state.attemptsLeft === getMaxAttempts()
         ? CONFIG.SCORING.ACCURACY_FIRST_TRY
-        : state.attemptsLeft * CONFIG.SCORING.ACCURACY_PER_ATTEMPT_LEFT;
-    const winBonus = CONFIG.SUBMISSION.WIN_BONUS;
+        : // A retry must never out-earn a first-try solve
+          Math.min(
+            state.attemptsLeft * CONFIG.SCORING.ACCURACY_PER_ATTEMPT_LEFT,
+            CONFIG.SCORING.ACCURACY_FIRST_TRY - CONFIG.SCORING.ACCURACY_PER_ATTEMPT_LEFT
+          );
+    const winBonus = CONFIG.SCORING.WIN_BONUS;
 
     state.scoreBreakdown.winBonus = winBonus;
     state.scoreBreakdown.speedBonus = speedBonus;
@@ -1072,14 +1053,14 @@ function submitPath() {
   }
 
   // Wrong submission: subtract score, reset combo, apply time penalty, decrement attempts
-  const penalty = CONFIG.SUBMISSION.WRONG_SCORE_PENALTY;
+  const penalty = levelCfg.wrongScorePenalty;
   state.scoreBreakdown.wrongPenalty += penalty;
   state.combo = 0;
   addScore(-penalty, 340, 240, `-${penalty}`);
   if (levelCfg.timeLimit) {
-    state.timer = Math.max(0, state.timer - CONFIG.SUBMISSION.WRONG_TIME_PENALTY);
+    state.timer = Math.max(0, state.timer - levelCfg.wrongTimePenalty);
   } else {
-    state.timer += CONFIG.SUBMISSION.WRONG_TIME_PENALTY;
+    state.timer += levelCfg.wrongTimePenalty;
   }
   state.attemptsLeft = Math.max(0, state.attemptsLeft - 1);
 
@@ -1102,8 +1083,11 @@ function submitPath() {
   playSound("wrong");
   startShake(CONFIG.FX.SHAKE_WRONG);
 
+  const timeNote = levelCfg.wrongTimePenalty
+    ? `, ${levelCfg.timeLimit ? "-" : "+"}${levelCfg.wrongTimePenalty}s`
+    : "";
   showToast(
-    `${state.wrongFeedback}  |  -${penalty} PTS, +${CONFIG.SUBMISSION.WRONG_TIME_PENALTY}s`,
+    `${state.wrongFeedback}  |  -${penalty} PTS${timeNote}`,
     CONFIG.COLORS.red,
     2.4
   );
@@ -1119,7 +1103,7 @@ function getNodeCenter(node) {
 
 function initNodes(levelId = state.level) {
   const levelCfg = getLevelConfig(levelId);
-  const defs = levelCfg.nodes || CONFIG.NODES;
+  const defs = levelCfg.nodes;
   nodes = defs.map((def) => ({
     id: def.id,
     label: def.label,
@@ -1187,6 +1171,7 @@ function initEvidence(levelId = state.level) {
       collected: false,
       analyzed: false,
       corrupted: false,
+      scored: false, // collect points are paid once, even if dropped and re-collected
       corruptProgress: 0,
       beingCorrupted: false,
       isReal: Boolean(def.isReal),
@@ -1198,7 +1183,7 @@ function initEvidence(levelId = state.level) {
   });
 
   clues = [];
-  state.score = CONFIG.SUBMISSION.SCORE_START;
+  state.score = 0;
   state.combo = 0;
   state.scoreBreakdown = {
     collect: 0,
@@ -1349,7 +1334,7 @@ function updateAnalysis(dt) {
         );
         showToast("CLUE LOGGED: REAL THREAT", CONFIG.COLORS.red, 1.6);
       } else {
-        const pen = CONFIG.SCORING.ANALYZE_DECOY_PENALTY;
+        const pen = getLevelConfig(state.level).decoyPenalty;
         state.combo = 0;
         state.scoreBreakdown.decoyPenalty += pen;
         addScore(-pen, px, py, `DECOY -${pen}`);
@@ -1410,6 +1395,20 @@ function getInventorySlotRect(index) {
   };
 }
 
+/* Full only when nothing analyzed is left to recycle */
+function isInventoryFull() {
+  return (
+    state.inventory.length >= getMaxInventory() &&
+    !state.inventory.some((e) => e.analyzed)
+  );
+}
+
+function recycleAnalyzedItem() {
+  const idx = state.inventory.findIndex((e) => e.analyzed);
+  state.inventory.splice(idx, 1);
+  if (state.selectedSlot > idx) state.selectedSlot -= 1;
+}
+
 function collectEvidence(item) {
   if (!item || item.collected) return false;
   if (item.corrupted) {
@@ -1417,9 +1416,12 @@ function collectEvidence(item) {
     return false;
   }
 
-  if (state.inventory.length >= getMaxInventory()) {
-    showToast(`INVENTORY FULL (${getMaxInventory()}/${getMaxInventory()})`, CONFIG.COLORS.amber);
+  if (isInventoryFull()) {
+    showToast("INVENTORY FULL: ANALYZE AN ITEM FIRST", CONFIG.COLORS.amber);
     return false;
+  }
+  if (state.inventory.length >= getMaxInventory()) {
+    recycleAnalyzedItem();
   }
 
   const slotIndex = state.inventory.length;
@@ -1434,11 +1436,14 @@ function collectEvidence(item) {
   playSound("pickup");
 
   // Scoring for collecting evidence (do not reveal isReal via popup text)
-  const pts = item.isReal
-    ? CONFIG.SCORING.COLLECT_REAL
-    : CONFIG.SCORING.COLLECT_DECOY;
-  state.scoreBreakdown.collect += pts;
-  addScore(pts, item.x, item.y - 16, `+${pts}`);
+  if (!item.scored) {
+    const pts = item.isReal
+      ? CONFIG.SCORING.COLLECT_REAL
+      : CONFIG.SCORING.COLLECT_DECOY;
+    item.scored = true;
+    state.scoreBreakdown.collect += pts;
+    addScore(pts, item.x, item.y - 16, `+${pts}`);
+  }
 
   state.pickupAnims.push({
     type: item.type,
@@ -1483,8 +1488,7 @@ function isEndCardVisible() {
 }
 
 function getEndCardEase() {
-  const delay = state.gameState === GAME_STATE.WIN ? 1 / CONFIG.FX.WIN_BEAM_SPEED : 0;
-  return easeOutCubic((state.stateElapsed - delay) / CONFIG.FX.INTRO_DURATION);
+  return easeOutCubic(state.cardTime / CONFIG.FX.INTRO_DURATION);
 }
 
 function revealEndCard() {
@@ -1493,7 +1497,6 @@ function revealEndCard() {
 
 function setGameState(nextState) {
   if (!Object.values(GAME_STATE).includes(nextState)) {
-    console.warn(`Invalid gameState: ${nextState}`);
     return false;
   }
   if (state.gameState === nextState) {
@@ -1526,14 +1529,6 @@ function handleKeyDown(e) {
     e.code === "Backspace"
   ) {
     e.preventDefault();
-  }
-
-  if (e.code === "F3") {
-    e.preventDefault();
-    if (!e.repeat) {
-      state.showDebugFps = !state.showDebugFps;
-    }
-    return;
   }
 
   if (e.code === "KeyK" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1593,11 +1588,10 @@ function handleKeyUp(e) {
 
 function getCanvasPoint(e) {
   const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
+  // The rect includes the CSS border; the drawing surface does not
   return {
-    x: (e.clientX - rect.left) * scaleX,
-    y: (e.clientY - rect.top) * scaleY,
+    x: (e.clientX - rect.left - canvas.clientLeft) * (canvas.width / canvas.clientWidth),
+    y: (e.clientY - rect.top - canvas.clientTop) * (canvas.height / canvas.clientHeight),
   };
 }
 
@@ -1706,7 +1700,17 @@ function handleMouseUp() {
   input.mouseDown = false;
 }
 
+/* Key-up and mouse-up never arrive once the window loses focus */
+function releaseInput() {
+  input.keys.clear();
+  input.mouseDown = false;
+  player.targetX = null;
+  player.targetY = null;
+}
+
 function bindInput() {
+  window.addEventListener("blur", releaseInput);
+  document.addEventListener("visibilitychange", releaseInput);
   // Kept attached: some gestures (e.g. Escape) don't count, and contexts can be re-suspended
   window.addEventListener("keydown", unlockAudio);
   window.addEventListener("pointerdown", unlockAudio);
@@ -1867,16 +1871,6 @@ function buildStaticBackground() {
 /* ==========================================================================
    UPDATE
    ========================================================================== */
-function updateFps(rawDt) {
-  state.fpsAccum += rawDt;
-  state.fpsFrames += 1;
-  if (state.fpsAccum >= 0.25) {
-    state.fps = Math.round(state.fpsFrames / state.fpsAccum);
-    state.fpsAccum = 0;
-    state.fpsFrames = 0;
-  }
-}
-
 function updateLinks(dt) {
   for (const link of links) {
     for (const pkt of link.packets) {
@@ -1889,7 +1883,7 @@ function updateLinks(dt) {
 }
 
 function updatePlayer(dt) {
-  const isStunned = state.elapsed < player.stunnedUntil;
+  const isStunned = state.playTime < player.stunnedUntil;
   let ax = 0;
   let ay = 0;
 
@@ -2074,29 +2068,30 @@ function dropLastInventoryItem() {
 
 function checkBlockerCollisions() {
   if (!blockers.length) return;
-  if (state.elapsed < player.invulnUntil) return;
+  if (state.playTime < player.invulnUntil) return;
 
   for (const b of blockers) {
     const dx = player.x - b.x;
     const dy = player.y - b.y;
     const dist = Math.hypot(dx, dy);
     if (dist < player.radius + b.radius) {
-      if (state.elapsed < player.shieldUntil) {
+      if (state.playTime < player.shieldUntil) {
         // Shield deflects blocker hit
         const nx = dist > 0.001 ? dx / dist : 1;
         const ny = dist > 0.001 ? dy / dist : 0;
-        player.vx = nx * 130;
-        player.vy = ny * 130;
-        player.invulnUntil = state.elapsed + 0.35;
+        player.vx = nx * CONFIG.COLLISION.SHIELD_KNOCKBACK;
+        player.vy = ny * CONFIG.COLLISION.SHIELD_KNOCKBACK;
+        player.invulnUntil = state.playTime + CONFIG.COLLISION.SHIELD_INVULN_DURATION;
         showToast("FIREWALL SHIELD BLOCKED HIT!", CONFIG.COLORS.cyan, 1.0);
         break;
       }
       // Stun player & grant brief invulnerability
       playSound("stun");
-      player.stunnedUntil = state.elapsed + CONFIG.COLLISION.STUN_DURATION;
+      const { stunDuration } = getLevelConfig(state.level);
+      player.stunnedUntil = state.playTime + stunDuration;
       player.invulnUntil =
-        state.elapsed +
-        CONFIG.COLLISION.STUN_DURATION +
+        state.playTime +
+        stunDuration +
         CONFIG.COLLISION.INVULN_DURATION;
       state.glitchUntil = state.elapsed + CONFIG.COLLISION.GLITCH_DURATION;
       startShake(CONFIG.FX.SHAKE_HIT);
@@ -2106,8 +2101,8 @@ function checkBlockerCollisions() {
       player.targetY = null;
       const nx = dist > 0.001 ? dx / dist : 1;
       const ny = dist > 0.001 ? dy / dist : 0;
-      player.vx = nx * 160;
-      player.vy = ny * 160;
+      player.vx = nx * CONFIG.COLLISION.HIT_KNOCKBACK;
+      player.vy = ny * CONFIG.COLLISION.HIT_KNOCKBACK;
 
       // Score penalty & combo reset
       const penalty = CONFIG.COLLISION.HIT_SCORE_PENALTY;
@@ -2127,14 +2122,14 @@ function checkBlockerCollisions() {
       if (dropped) {
         const meta = CONFIG.EVIDENCE_STYLE.TYPES[dropped.type];
         showToast(
-          `WIPER HIT! STUNNED 1.5s — DROPPED ${meta ? meta.label : "ITEM"}`,
+          `WIPER HIT! STUNNED ${stunDuration}s — DROPPED ${meta ? meta.label : "ITEM"}`,
           CONFIG.COLORS.red,
           2.0
         );
       } else if (interrupted) {
         showToast("WIPER HIT! ANALYSIS INTERRUPTED", CONFIG.COLORS.red, 1.9);
       } else {
-        showToast("WIPER HIT! STUNNED 1.5s", CONFIG.COLORS.red, 1.8);
+        showToast(`WIPER HIT! STUNNED ${stunDuration}s`, CONFIG.COLORS.red, 1.8);
       }
       break;
     }
@@ -2143,6 +2138,7 @@ function checkBlockerCollisions() {
 
 function updateCorruption(dt) {
   const corruptRangePad = CONFIG.CORRUPTION.RANGE_PAD + CONFIG.EVIDENCE_STYLE.RADIUS;
+  const { corruptionDelay } = getLevelConfig(state.level);
   for (const item of evidence) {
     if (item.collected || item.corrupted) {
       item.beingCorrupted = false;
@@ -2161,7 +2157,7 @@ function updateCorruption(dt) {
     item.beingCorrupted = nearBlocker;
     if (nearBlocker) {
       item.corruptProgress = Math.min(
-        item.corruptProgress + dt / CONFIG.CORRUPTION.DELAY,
+        item.corruptProgress + dt / corruptionDelay,
         1
       );
       if (item.corruptProgress >= 1) {
@@ -2169,6 +2165,11 @@ function updateCorruption(dt) {
         item.beingCorrupted = false;
         showToast("WARNING: EVIDENCE CORRUPTED!", CONFIG.COLORS.red, 1.8);
       }
+    } else {
+      item.corruptProgress = Math.max(
+        item.corruptProgress - dt * CONFIG.CORRUPTION.DECAY_PER_SEC,
+        0
+      );
     }
   }
 }
@@ -2179,7 +2180,7 @@ function updateShields() {
     const dist = Math.hypot(player.x - s.x, player.y - s.y);
     if (dist <= player.radius + s.radius + 4) {
       s.collected = true;
-      player.shieldUntil = state.elapsed + CONFIG.SHIELD.DURATION;
+      player.shieldUntil = state.playTime + CONFIG.SHIELD.DURATION;
       showToast(
         `FIREWALL SHIELD ACTIVE (${CONFIG.SHIELD.DURATION}s)`,
         CONFIG.COLORS.cyan,
@@ -2211,6 +2212,8 @@ function update(dt) {
     updatePopups(dt);
   }
 
+  if (isEndCardVisible()) state.cardTime += dt;
+
   switch (state.gameState) {
     case GAME_STATE.MENU:
       break;
@@ -2225,7 +2228,7 @@ function update(dt) {
       } else {
         state.timer += dt;
       }
-      state.introTime += dt;
+      state.playTime += dt;
       updatePlayer(dt);
       updateBlockers(dt);
       updateCorruption(dt);
@@ -2494,7 +2497,7 @@ function renderPathToolbar() {
 
   ctx.fillStyle = curLen ? CONFIG.COLORS.neonGreen : CONFIG.COLORS.muted;
   ctx.font = `11px ${CONFIG.HUD.FONT}`;
-  ctx.fillText(pathText, pb.x + 90, pb.y + pb.h / 2);
+  ctx.fillText(pathText, pb.x + 90, pb.y + pb.h / 2, pb.w - 100);
 
   // Clickable Clear button
   const btn = getClearButtonRect();
@@ -3118,8 +3121,8 @@ function renderPlayer(alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  const isStunned = state.elapsed < player.stunnedUntil;
-  const isInvuln = state.elapsed < player.invulnUntil;
+  const isStunned = state.playTime < player.stunnedUntil;
+  const isInvuln = state.playTime < player.invulnUntil;
   const flashOff = isInvuln && Math.floor(state.elapsed * 16) % 2 === 0;
   const primaryColor = isStunned
     ? CONFIG.COLORS.red
@@ -3129,7 +3132,7 @@ function renderPlayer(alpha = 1) {
   const coreColor = isStunned ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
 
   // Active firewall shield aura
-  if (state.elapsed < player.shieldUntil) {
+  if (state.playTime < player.shieldUntil) {
     const shieldPulse = (Math.sin(state.elapsed * 6) + 1) * 0.5;
     ctx.save();
     ctx.shadowColor = CONFIG.COLORS.cyan;
@@ -3247,7 +3250,7 @@ function renderCollectPrompt() {
   const item = evidence.find((e) => e.id === state.nearbyEvidenceId && !e.collected);
   if (!item) return;
 
-  const isFull = state.inventory.length >= getMaxInventory();
+  const isFull = isInventoryFull();
   const text = isFull ? "Inventory full" : "Press E to collect";
   const borderColor = isFull ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
 
@@ -4061,14 +4064,14 @@ function renderStateScreen() {
 
   ctx.fillStyle = stateColorMap[state.gameState] || CONFIG.COLORS.text;
   ctx.font = "bold 18px ui-monospace, Consolas, monospace";
-  ctx.fillText(`STATE: ${state.gameState}`, cx, cy + 10);
+  ctx.fillText(state.gameState === GAME_STATE.PAUSED ? "PAUSED" : "TRACE THE INTRUSION", cx, cy + 10);
 
   ctx.fillStyle = CONFIG.COLORS.muted;
   ctx.font = "13px ui-monospace, Consolas, monospace";
   if (state.gameState === GAME_STATE.MENU) {
-    ctx.fillText("Press ENTER to start  |  K: Mute  |  F3: FPS overlay", cx, cy + 42);
+    ctx.fillText("Press ENTER to start  |  K: Mute", cx, cy + 42);
   } else if (state.gameState === GAME_STATE.PAUSED) {
-    ctx.fillText("Press P / ESC to resume  |  K: Mute  |  F3: FPS overlay", cx, cy + 42);
+    ctx.fillText("Press P / ESC to resume  |  K: Mute", cx, cy + 42);
   }
 }
 
@@ -4117,7 +4120,7 @@ function renderCorruptionHudIndicator() {
   if (state.gameState !== GAME_STATE.PLAYING) return;
   const corruptingAny = evidence.some((e) => !e.collected && !e.corrupted && e.beingCorrupted);
   const corruptedCount = evidence.filter((e) => e.corrupted).length;
-  const shieldLeft = Math.max(0, player.shieldUntil - state.elapsed);
+  const shieldLeft = Math.max(0, player.shieldUntil - state.playTime);
   if (!corruptingAny && corruptedCount === 0 && shieldLeft <= 0) return;
 
   const wy = CONFIG.HUD.HEIGHT + 50;
@@ -4190,33 +4193,6 @@ function renderScreenGlitch() {
   ctx.restore();
 }
 
-function renderDebugFps() {
-  if (!state.showDebugFps) {
-    return;
-  }
-
-  const label = `FPS: ${state.fps}  DT: ${(state.dt * 1000).toFixed(1)}ms  STATE: ${state.gameState}`;
-  ctx.save();
-  ctx.font = "12px ui-monospace, Consolas, monospace";
-  const padX = 10;
-  const boxW = ctx.measureText(label).width + padX * 2;
-  const boxH = 26;
-  const x = 12;
-  const y = 12;
-
-  ctx.fillStyle = "rgba(7, 9, 15, 0.82)";
-  ctx.fillRect(x, y, boxW, boxH);
-  ctx.strokeStyle = CONFIG.COLORS.accent;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x + 0.5, y + 0.5, boxW - 1, boxH - 1);
-
-  ctx.fillStyle = CONFIG.COLORS.accent;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, x + padX, y + boxH / 2 + 0.5);
-  ctx.restore();
-}
-
 /* Shakes the map layers only, so the HUD and buttons stay put */
 function applyShake() {
   const remaining = (state.shakeUntil - state.elapsed) / state.shakeDuration;
@@ -4226,7 +4202,7 @@ function applyShake() {
 }
 
 function renderSidePanels(alpha) {
-  const hidden = 1 - easeOutCubic(state.introTime / CONFIG.FX.INTRO_DURATION);
+  const hidden = 1 - easeOutCubic(state.playTime / CONFIG.FX.INTRO_DURATION);
   ctx.save();
   ctx.translate(hidden * (CONFIG.WIDTH - CONFIG.CONSOLE.X), 0);
   renderConsolePanel(alpha);
@@ -4277,7 +4253,6 @@ function render() {
   renderCorruptionHudIndicator();
   renderScreenGlitch();
   renderStateFade();
-  renderDebugFps();
 }
 
 /* ==========================================================================
@@ -4287,13 +4262,13 @@ function loop(timestamp) {
   if (!state.lastTime) {
     state.lastTime = timestamp;
   }
-  const rawDt = Math.max((timestamp - state.lastTime) / 1000, 0);
-  const dt = Math.min(rawDt, CONFIG.MAX_DT);
+  const dt = Math.min(Math.max((timestamp - state.lastTime) / 1000, 0), CONFIG.MAX_DT);
   state.lastTime = timestamp;
-  state.dt = dt;
 
-  updateFps(rawDt);
-  update(dt);
+  const steps = Math.max(1, Math.ceil(dt / CONFIG.MAX_STEP - 0.01));
+  for (let i = 0; i < steps; i++) {
+    update(dt / steps);
+  }
   render();
 
   requestAnimationFrame(loop);
