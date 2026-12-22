@@ -321,6 +321,7 @@ const state = {
   inventory: [],
   selectedSlot: 0,
   analysis: null, // { itemId, progress, text, typedChars }
+  playerPath: [],
   nearbyEvidenceId: null,
   pickupAnims: [],
   toastText: "",
@@ -361,6 +362,75 @@ function resetPlayer() {
 
 function getNodeById(id) {
   return nodes.find((n) => n.id === id) || null;
+}
+
+function getNodeAtPoint(px, py) {
+  for (const node of nodes) {
+    if (
+      px >= node.x &&
+      px <= node.x + node.w &&
+      py >= node.y &&
+      py <= node.y + node.h
+    ) {
+      return node;
+    }
+  }
+  return null;
+}
+
+function hasLinkBetween(idA, idB) {
+  return links.some(
+    (l) =>
+      (l.from === idA && l.to === idB) ||
+      (l.from === idB && l.to === idA)
+  );
+}
+
+function getClearButtonRect() {
+  return { x: 544, y: 20, w: 78, h: 28 };
+}
+
+function tryAddNodeToPath(nodeId) {
+  const node = getNodeById(nodeId);
+  if (!node) return false;
+
+  if (state.playerPath.includes(nodeId)) {
+    showToast(`${node.label} ALREADY IN PATH`, CONFIG.COLORS.amber, 1.1);
+    return false;
+  }
+
+  if (state.playerPath.length > 0) {
+    const prevId = state.playerPath[state.playerPath.length - 1];
+    const prevNode = getNodeById(prevId);
+    if (!hasLinkBetween(prevId, nodeId)) {
+      const prevLabel = prevNode ? prevNode.label : prevId;
+      showToast(`NO LINK FROM ${prevLabel.toUpperCase()}`, CONFIG.COLORS.red, 1.3);
+      return false;
+    }
+  }
+
+  state.playerPath.push(nodeId);
+  showToast(`PATH +${state.playerPath.length}: ${node.label}`, CONFIG.COLORS.cyan, 1.0);
+  return true;
+}
+
+function removeLastPathNode() {
+  if (state.playerPath.length === 0) return false;
+  const removedId = state.playerPath.pop();
+  const node = getNodeById(removedId);
+  showToast(
+    `REMOVED: ${node ? node.label : removedId}`,
+    CONFIG.COLORS.amber,
+    1.0
+  );
+  return true;
+}
+
+function clearPlayerPath() {
+  if (state.playerPath.length === 0) return false;
+  state.playerPath = [];
+  showToast("PATH CLEARED", CONFIG.COLORS.amber, 1.0);
+  return true;
 }
 
 function getNodeCenter(node) {
@@ -449,6 +519,7 @@ function initEvidence(levelId = state.level) {
   state.inventory = [];
   state.selectedSlot = 0;
   state.analysis = null;
+  state.playerPath = [];
   state.nearbyEvidenceId = null;
   state.pickupAnims = [];
 }
@@ -682,7 +753,8 @@ function handleKeyDown(e) {
     e.code === "ArrowDown" ||
     e.code === "ArrowLeft" ||
     e.code === "ArrowRight" ||
-    e.code === "Space"
+    e.code === "Space" ||
+    e.code === "Backspace"
   ) {
     e.preventDefault();
   }
@@ -711,6 +783,8 @@ function handleKeyDown(e) {
       }
     } else if (e.code === "Space" && state.gameState === GAME_STATE.PLAYING) {
       startAnalysis();
+    } else if (e.code === "Backspace" && state.gameState === GAME_STATE.PLAYING) {
+      removeLastPathNode();
     } else if (
       state.gameState === GAME_STATE.PLAYING &&
       (e.code === "Digit1" ||
@@ -757,6 +831,17 @@ function handleMouseDown(e) {
   input.mouseY = p.y;
   input.mouseDown = true;
   if (state.gameState === GAME_STATE.PLAYING) {
+    // Clicking the Clear path button
+    const clearBtn = getClearButtonRect();
+    if (
+      p.x >= clearBtn.x &&
+      p.x <= clearBtn.x + clearBtn.w &&
+      p.y >= clearBtn.y &&
+      p.y <= clearBtn.y + clearBtn.h
+    ) {
+      clearPlayerPath();
+      return;
+    }
     // Clicking an inventory slot selects it
     for (let i = 0; i < CONFIG.INVENTORY.MAX_ITEMS; i++) {
       const r = getInventorySlotRect(i);
@@ -765,6 +850,7 @@ function handleMouseDown(e) {
         return;
       }
     }
+    // Clicking a nearby evidence item collects it
     const clickedEv = getEvidenceAtPoint(p.x, p.y);
     if (
       clickedEv &&
@@ -774,8 +860,21 @@ function handleMouseDown(e) {
       collectEvidence(clickedEv);
       return;
     }
+    // Clicking a network node appends it to the intrusion path
+    const clickedNode = getNodeAtPoint(p.x, p.y);
+    if (clickedNode) {
+      tryAddNodeToPath(clickedNode.id);
+      return;
+    }
     player.targetX = p.x;
     player.targetY = p.y;
+  }
+}
+
+function handleContextMenu(e) {
+  e.preventDefault();
+  if (state.gameState === GAME_STATE.PLAYING) {
+    removeLastPathNode();
   }
 }
 
@@ -788,6 +887,7 @@ function bindInput() {
   window.addEventListener("keyup", handleKeyUp);
   canvas.addEventListener("mousemove", handleMouseMove);
   canvas.addEventListener("mousedown", handleMouseDown);
+  canvas.addEventListener("contextmenu", handleContextMenu);
   window.addEventListener("mouseup", handleMouseUp);
 }
 
@@ -1254,6 +1354,130 @@ function renderClueArrows(alpha = 1) {
 }
 
 /* ==========================================================================
+   PLAYER-BUILT PATH ARROWS & TOOLBAR
+   ========================================================================== */
+function renderPlayerPathArrows(alpha = 1) {
+  if (state.playerPath.length < 2) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  for (let i = 0; i < state.playerPath.length - 1; i++) {
+    const fromNode = getNodeById(state.playerPath[i]);
+    const toNode = getNodeById(state.playerPath[i + 1]);
+    if (!fromNode || !toNode) continue;
+
+    const a = getNodeCenter(fromNode);
+    const b = getNodeCenter(toNode);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+
+    const ux = dx / len;
+    const uy = dy / len;
+    const startX = a.x + ux * 54;
+    const startY = a.y + uy * 44;
+    const endX = b.x - ux * 58;
+    const endY = b.y - uy * 48;
+
+    ctx.save();
+    ctx.shadowColor = CONFIG.COLORS.neonGreen;
+    ctx.shadowBlur = 10;
+    ctx.strokeStyle = CONFIG.COLORS.neonGreen;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+
+    // Arrowhead
+    const angle = Math.atan2(dy, dx);
+    const headLen = 11;
+    ctx.fillStyle = CONFIG.COLORS.neonGreen;
+    ctx.beginPath();
+    ctx.moveTo(endX, endY);
+    ctx.lineTo(
+      endX - headLen * Math.cos(angle - Math.PI / 6),
+      endY - headLen * Math.sin(angle - Math.PI / 6)
+    );
+    ctx.lineTo(
+      endX - headLen * Math.cos(angle + Math.PI / 6),
+      endY - headLen * Math.sin(angle + Math.PI / 6)
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function renderPathToolbar() {
+  if (state.gameState !== GAME_STATE.PLAYING && state.gameState !== GAME_STATE.PAUSED) {
+    return;
+  }
+
+  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const targetLen = levelCfg.intrusionPath.length;
+  const curLen = state.playerPath.length;
+
+  ctx.save();
+  // Compact path badge at top-left of map
+  const label = `PATH: ${curLen}/${targetLen}`;
+  const pathText = curLen
+    ? state.playerPath
+        .map((id, idx) => `${idx + 1}.${id.toUpperCase()}`)
+        .join(" > ")
+    : "Click connected nodes to trace intrusion path";
+
+  traceRoundedRect(24, 20, 508, 28, 6);
+  ctx.fillStyle = "rgba(6, 12, 21, 0.88)";
+  ctx.fill();
+  ctx.strokeStyle = CONFIG.COLORS.border;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = CONFIG.COLORS.cyan;
+  ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, 34, 34);
+
+  ctx.fillStyle = curLen ? CONFIG.COLORS.neonGreen : CONFIG.COLORS.muted;
+  ctx.font = "11px ui-monospace, Consolas, monospace";
+  ctx.fillText(pathText, 114, 34);
+
+  // Clickable Clear button
+  const btn = getClearButtonRect();
+  const isHovered =
+    input.mouseX >= btn.x &&
+    input.mouseX <= btn.x + btn.w &&
+    input.mouseY >= btn.y &&
+    input.mouseY <= btn.y + btn.h;
+
+  traceRoundedRect(btn.x, btn.y, btn.w, btn.h, 6);
+  ctx.fillStyle =
+    curLen > 0
+      ? isHovered
+        ? "rgba(255, 59, 92, 0.28)"
+        : "rgba(255, 59, 92, 0.14)"
+      : "rgba(12, 20, 32, 0.55)";
+  ctx.fill();
+  ctx.strokeStyle =
+    curLen > 0 ? CONFIG.COLORS.red : "rgba(110, 134, 160, 0.35)";
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = curLen > 0 ? CONFIG.COLORS.red : CONFIG.COLORS.muted;
+  ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("CLEAR", btn.x + btn.w / 2, btn.y + btn.h / 2 + 0.5);
+
+  ctx.restore();
+}
+
+/* ==========================================================================
    NETWORK NODES
    ========================================================================== */
 function traceRoundedRect(x, y, w, h, r) {
@@ -1447,6 +1671,30 @@ function renderNodes(alpha = 1) {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(node.label, cx, node.y + node.h - 17);
+
+    // Numbered badge if selected in playerPath
+    const pathIdx = state.playerPath.indexOf(node.id);
+    if (pathIdx !== -1) {
+      const bx = node.x + node.w - 4;
+      const by = node.y + 4;
+      ctx.save();
+      ctx.shadowColor = CONFIG.COLORS.neonGreen;
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = CONFIG.COLORS.neonGreen;
+      ctx.beginPath();
+      ctx.arc(bx, by, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#041018";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = "#041018";
+      ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${pathIdx + 1}`, bx, by + 0.5);
+      ctx.restore();
+    }
   }
 
   ctx.restore();
@@ -2196,12 +2444,14 @@ function render() {
   renderBackground();
   renderLinks(mapAlpha);
   renderClueArrows(mapAlpha);
+  renderPlayerPathArrows(mapAlpha);
   renderNodes(mapAlpha);
   renderEvidence(mapAlpha);
   renderPlayer(mapAlpha);
   renderCollectPrompt();
   renderPickupAnims();
   if (state.gameState !== GAME_STATE.MENU) {
+    renderPathToolbar();
     renderConsolePanel(mapAlpha);
     renderInventoryBar();
   }
