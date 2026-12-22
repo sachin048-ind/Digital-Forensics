@@ -291,11 +291,193 @@ const LEVELS = [
       },
     ],
     blockers: [],
+    shields: [],
+    maxInventory: 4,
+    maxAttempts: 3,
+    analyzeDuration: 1.8,
+  },
+  {
+    id: 2,
+    name: "Live Breach",
+    objective: "Trace Email Gateway -> Admin PC (5 steps)",
+    timeLimit: 120, // Countdown timer (seconds)
+    showHints: false,
+    hints: [],
+    playerStart: { x: 122, y: 295 },
+    maxInventory: 3, // Smaller inventory for tighter routing
+    maxAttempts: 2,  // Fewer submission attempts
+    analyzeDuration: 1.3, // Faster analysis window
+    nodes: [
+      { id: "email", label: "Email Gateway", x: 56, y: 150, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "workstation", label: "Workstation", x: 56, y: 360, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "firewall", label: "Firewall", x: 274, y: 150, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "fileserver", label: "File Server", x: 492, y: 150, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "database", label: "Database", x: 274, y: 360, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "admin", label: "Admin PC", x: 492, y: 360, w: 132, h: 88, compromised: false, evidenceIds: [] },
+    ],
+    // 5-step intrusion path (5 hops across 6 nodes)
+    intrusionPath: ["email", "workstation", "firewall", "database", "fileserver", "admin"],
+    // Branching decoy routes
+    decoyLinks: [
+      { from: "email", to: "firewall" },
+      { from: "firewall", to: "fileserver" },
+      { from: "workstation", to: "database" },
+      { from: "database", to: "admin" },
+    ],
+    // 8 evidence items: 5 real + 3 decoys
+    evidence: [
+      {
+        id: "l2-ev-1",
+        type: "log",
+        nodeId: "email",
+        offsetX: -10,
+        offsetY: 118,
+        isReal: true,
+        timestamp: "03:02:11",
+        severity: "MEDIUM",
+        clueText: "Phishing PDF executed payload on Workstation",
+        pointsToNode: "workstation",
+      },
+      {
+        id: "l2-ev-2",
+        type: "file",
+        nodeId: "workstation",
+        offsetX: 162,
+        offsetY: -18,
+        isReal: true,
+        timestamp: "03:04:49",
+        severity: "HIGH",
+        clueText: "Reverse shell punched through Firewall rule #9",
+        pointsToNode: "firewall",
+      },
+      {
+        id: "l2-ev-3",
+        type: "packet",
+        nodeId: "firewall",
+        offsetX: 158,
+        offsetY: 112,
+        isReal: true,
+        timestamp: "03:07:22",
+        severity: "HIGH",
+        clueText: "Encrypted SQL tunnel opened to Database",
+        pointsToNode: "database",
+      },
+      {
+        id: "l2-ev-4",
+        type: "login",
+        nodeId: "database",
+        offsetX: 168,
+        offsetY: -16,
+        isReal: true,
+        timestamp: "03:11:05",
+        severity: "CRITICAL",
+        clueText: "Dumped tables pushed to File Server share",
+        pointsToNode: "fileserver",
+      },
+      {
+        id: "l2-ev-5",
+        type: "file",
+        nodeId: "fileserver",
+        offsetX: 146,
+        offsetY: 118,
+        isReal: true,
+        timestamp: "03:14:38",
+        severity: "CRITICAL",
+        clueText: "Archive exfiltrated from Admin PC terminal",
+        pointsToNode: "admin",
+      },
+      // 3 decoy items along the branching route
+      {
+        id: "l2-d1",
+        type: "packet",
+        nodeId: "email",
+        offsetX: 166,
+        offsetY: -18,
+        isReal: false,
+        timestamp: "02:51:10",
+        severity: "LOW",
+        clueText: "Routine TLS health-check to Firewall",
+        pointsToNode: "firewall",
+      },
+      {
+        id: "l2-d2",
+        type: "log",
+        nodeId: "firewall",
+        offsetX: 168,
+        offsetY: -20,
+        isReal: false,
+        timestamp: "02:57:44",
+        severity: "LOW",
+        clueText: "Scheduled AV signature update from File Server",
+        pointsToNode: "fileserver",
+      },
+      {
+        id: "l2-d3",
+        type: "login",
+        nodeId: "database",
+        offsetX: 166,
+        offsetY: 102,
+        isReal: false,
+        timestamp: "03:00:18",
+        severity: "LOW",
+        clueText: "Authorized backup job from Admin PC",
+        pointsToNode: "admin",
+      },
+    ],
+    // 3 moving blockers: 2 patrolling wiper bots + 1 bouncing traffic flood
+    blockers: [
+      {
+        kind: "wiper",
+        radius: 15,
+        speed: 125,
+        path: [
+          { x: 226, y: 140 },
+          { x: 226, y: 470 },
+        ],
+      },
+      {
+        kind: "wiper",
+        radius: 15,
+        speed: 138,
+        path: [
+          { x: 446, y: 470 },
+          { x: 446, y: 140 },
+        ],
+      },
+      {
+        kind: "flood",
+        radius: 16,
+        speed: 145,
+        x: 340,
+        y: 295,
+        vx: 112,
+        vy: 96,
+      },
+    ],
+    shields: [
+      { id: "l2-sh-1", x: 122, y: 500, radius: 13 },
+      { id: "l2-sh-2", x: 558, y: 500, radius: 13 },
+    ],
   },
 ];
 
 function getLevelConfig(levelId = state.level) {
   return LEVELS.find((lvl) => lvl.id === levelId) || LEVELS[0];
+}
+
+function getMaxInventory() {
+  const lvl = getLevelConfig(state.level);
+  return lvl.maxInventory || CONFIG.INVENTORY.MAX_ITEMS;
+}
+
+function getMaxAttempts() {
+  const lvl = getLevelConfig(state.level);
+  return lvl.maxAttempts || CONFIG.SUBMISSION.MAX_ATTEMPTS;
+}
+
+function getAnalyzeDuration() {
+  const lvl = getLevelConfig(state.level);
+  return lvl.analyzeDuration || CONFIG.CONSOLE.ANALYZE_DURATION;
 }
 
 /* ==========================================================================
@@ -618,7 +800,7 @@ function submitPath() {
       Math.round((CONFIG.SCORING.SPEED_PAR_SECONDS - state.timer) * CONFIG.SCORING.SPEED_PER_SEC)
     );
     const accuracyBonus =
-      state.attemptsLeft === CONFIG.SUBMISSION.MAX_ATTEMPTS
+      state.attemptsLeft === getMaxAttempts()
         ? CONFIG.SCORING.ACCURACY_FIRST_TRY
         : state.attemptsLeft * CONFIG.SCORING.ACCURACY_PER_ATTEMPT_LEFT;
     const winBonus = CONFIG.SUBMISSION.WIN_BONUS;
@@ -779,7 +961,7 @@ function initEvidence(levelId = state.level) {
   state.selectedSlot = 0;
   state.analysis = null;
   state.playerPath = [];
-  state.attemptsLeft = CONFIG.SUBMISSION.MAX_ATTEMPTS;
+  state.attemptsLeft = getMaxAttempts();
   state.wrongStepIndex = -1;
   state.wrongFeedback = "";
   state.winAnimProgress = 0;
@@ -827,7 +1009,7 @@ function getSelectedInventoryItem() {
 }
 
 function selectInventorySlot(index) {
-  if (index < 0 || index >= CONFIG.INVENTORY.MAX_ITEMS) return false;
+  if (index < 0 || index >= getMaxInventory()) return false;
   state.selectedSlot = index;
   return true;
 }
@@ -875,7 +1057,7 @@ function startAnalysis() {
   state.analysis = {
     itemId: item.id,
     progress: 0,
-    duration: CONFIG.CONSOLE.ANALYZE_DURATION,
+    duration: getAnalyzeDuration(),
     text: buildAnalysisText(item),
     typedChars: 0,
   };
@@ -954,7 +1136,7 @@ function getEvidenceAtPoint(px, py) {
 }
 
 function getInventorySlotRect(index) {
-  const max = CONFIG.INVENTORY.MAX_ITEMS;
+  const max = getMaxInventory();
   const sw = CONFIG.INVENTORY.SLOT_W;
   const sh = CONFIG.INVENTORY.SLOT_H;
   const gap = CONFIG.INVENTORY.SLOT_GAP;
@@ -976,8 +1158,8 @@ function collectEvidence(item) {
     return false;
   }
 
-  if (state.inventory.length >= CONFIG.INVENTORY.MAX_ITEMS) {
-    showToast(`INVENTORY FULL (${CONFIG.INVENTORY.MAX_ITEMS}/${CONFIG.INVENTORY.MAX_ITEMS})`, CONFIG.COLORS.amber);
+  if (state.inventory.length >= getMaxInventory()) {
+    showToast(`INVENTORY FULL (${getMaxInventory()}/${getMaxInventory()})`, CONFIG.COLORS.amber);
     return false;
   }
 
@@ -1138,6 +1320,17 @@ function handleMouseDown(e) {
       return;
     }
   }
+  if (state.gameState === GAME_STATE.WIN && LEVELS.some((lvl) => lvl.id === state.level + 1)) {
+    const btnW = 176;
+    const btnH = 34;
+    const btnX = CONFIG.WIDTH / 2 - btnW / 2;
+    const btnY = CONFIG.HEIGHT / 2 + 150 + 16;
+    if (p.x >= btnX && p.x <= btnX + btnW && p.y >= btnY && p.y <= btnY + btnH) {
+      loadLevel(state.level + 1);
+      setGameState(GAME_STATE.PLAYING);
+      return;
+    }
+  }
   if (state.gameState === GAME_STATE.PLAYING) {
     // Clicking the Submit Path button
     const submitBtn = getSubmitButtonRect();
@@ -1162,7 +1355,7 @@ function handleMouseDown(e) {
       return;
     }
     // Clicking an inventory slot selects it
-    for (let i = 0; i < CONFIG.INVENTORY.MAX_ITEMS; i++) {
+    for (let i = 0; i < getMaxInventory(); i++) {
       const r = getInventorySlotRect(i);
       if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
         selectInventorySlot(i);
@@ -1605,6 +1798,13 @@ function checkBlockerCollisions() {
       state.scoreBreakdown.wrongPenalty += penalty;
       addScore(-penalty, player.x, player.y - 18, `-${penalty}`);
 
+      // Interrupt any ongoing forensic analysis
+      let interrupted = false;
+      if (state.analysis) {
+        state.analysis = null;
+        interrupted = true;
+      }
+
       // Drop most recently collected unanalyzed item back onto map
       const dropped = dropLastInventoryItem();
       if (dropped) {
@@ -1614,6 +1814,8 @@ function checkBlockerCollisions() {
           CONFIG.COLORS.red,
           2.0
         );
+      } else if (interrupted) {
+        showToast("WIPER HIT! ANALYSIS INTERRUPTED", CONFIG.COLORS.red, 1.9);
       } else {
         showToast("WIPER HIT! STUNNED 1.5s", CONFIG.COLORS.red, 1.8);
       }
@@ -2029,7 +2231,7 @@ function renderPathToolbar() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    `SUBMIT PATH  (${state.attemptsLeft}/${CONFIG.SUBMISSION.MAX_ATTEMPTS} LEFT)`,
+    `SUBMIT PATH  (${state.attemptsLeft}/${getMaxAttempts()} LEFT)`,
     submitBtn.x + submitBtn.w / 2,
     submitBtn.y + submitBtn.h / 2 + 0.5
   );
@@ -2733,7 +2935,7 @@ function renderCollectPrompt() {
   const item = evidence.find((e) => e.id === state.nearbyEvidenceId && !e.collected);
   if (!item) return;
 
-  const isFull = state.inventory.length >= CONFIG.INVENTORY.MAX_ITEMS;
+  const isFull = state.inventory.length >= getMaxInventory();
   const text = isFull ? "Inventory full" : "Press E to collect";
   const borderColor = isFull ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
 
@@ -3073,13 +3275,13 @@ function renderInventoryBar() {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    `INVENTORY  ${state.inventory.length}/${CONFIG.INVENTORY.MAX_ITEMS}`,
+    `INVENTORY  ${state.inventory.length}/${getMaxInventory()}`,
     22,
     barY + barH / 2
   );
 
   // Slots
-  for (let i = 0; i < CONFIG.INVENTORY.MAX_ITEMS; i++) {
+  for (let i = 0; i < getMaxInventory(); i++) {
     const rect = getInventorySlotRect(i);
     const item = state.inventory[i];
     const isSelected = i === state.selectedSlot;
@@ -3318,7 +3520,7 @@ function renderHud() {
     },
     {
       label: "ATTEMPTS",
-      value: `${state.attemptsLeft}/${CONFIG.SUBMISSION.MAX_ATTEMPTS}`,
+      value: `${state.attemptsLeft}/${getMaxAttempts()}`,
       color: state.attemptsLeft <= 1 ? CONFIG.COLORS.red : CONFIG.COLORS.text,
       x: 712,
       w: 92,
@@ -3403,7 +3605,7 @@ function renderStateScreen() {
     ctx.fillStyle = CONFIG.COLORS.muted;
     ctx.font = "12px ui-monospace, Consolas, monospace";
     ctx.fillText(
-      `Time: ${state.timer.toFixed(1)}s  |  Attempts Left: ${state.attemptsLeft}/${CONFIG.SUBMISSION.MAX_ATTEMPTS}`,
+      `Time: ${state.timer.toFixed(1)}s  |  Attempts Left: ${state.attemptsLeft}/${getMaxAttempts()}`,
       cx,
       cardY + 58
     );
@@ -3447,6 +3649,34 @@ function renderStateScreen() {
     ctx.fillStyle = CONFIG.COLORS.neonGreen;
     ctx.font = "bold 18px ui-monospace, Consolas, monospace";
     ctx.fillText(`${state.score}`, cardX + cardW - 34, ry + 26);
+
+    // Optional Next Level button when another level exists
+    const hasNext = LEVELS.some((lvl) => lvl.id === state.level + 1);
+    if (hasNext) {
+      const btnW = 176;
+      const btnH = 34;
+      const btnX = cx - btnW / 2;
+      const btnY = cardY + cardH + 16;
+      const hovered =
+        input.mouseX >= btnX &&
+        input.mouseX <= btnX + btnW &&
+        input.mouseY >= btnY &&
+        input.mouseY <= btnY + btnH;
+
+      traceRoundedRect(btnX, btnY, btnW, btnH, 7);
+      ctx.fillStyle = hovered
+        ? "rgba(57, 255, 136, 0.28)"
+        : "rgba(57, 255, 136, 0.14)";
+      ctx.fill();
+      ctx.strokeStyle = CONFIG.COLORS.neonGreen;
+      ctx.lineWidth = 1.75;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = CONFIG.COLORS.neonGreen;
+      ctx.font = "bold 13px ui-monospace, Consolas, monospace";
+      ctx.fillText(`NEXT: LEVEL ${state.level + 1} >`, cx, btnY + btnH / 2 + 0.5);
+    }
 
     return;
   }
