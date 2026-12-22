@@ -189,6 +189,14 @@ const CONFIG = {
     GLITCH_DURATION: 0.55,
     HIT_SCORE_PENALTY: 100,
   },
+  CORRUPTION: {
+    RANGE_PAD: 14,
+    DELAY: 2.5, // seconds of blocker proximity to corrupt an evidence item
+  },
+  SHIELD: {
+    RADIUS: 13,
+    DURATION: 6.0,
+  },
 };
 
 /* ==========================================================================
@@ -360,6 +368,7 @@ let links = [];
 let evidence = [];
 let clues = [];
 let blockers = [];
+let shields = [];
 
 const player = {
   x: CONFIG.PLAYER.START_X,
@@ -369,6 +378,7 @@ const player = {
   radius: CONFIG.PLAYER.RADIUS,
   stunnedUntil: 0,
   invulnUntil: 0,
+  shieldUntil: 0,
   targetX: null,
   targetY: null,
   angle: -Math.PI / 2,
@@ -388,6 +398,7 @@ function resetPlayer(levelId = state.level) {
   player.radius = CONFIG.PLAYER.RADIUS;
   player.stunnedUntil = 0;
   player.invulnUntil = 0;
+  player.shieldUntil = 0;
   player.targetX = null;
   player.targetY = null;
   player.angle = -Math.PI / 2;
@@ -473,6 +484,18 @@ function initBlockers(levelId = state.level) {
   });
 }
 
+function initShields(levelId = state.level) {
+  const levelCfg = getLevelConfig(levelId);
+  const defs = Array.isArray(levelCfg.shields) ? levelCfg.shields : [];
+  shields = defs.map((def, i) => ({
+    id: def.id || `shield-${i + 1}`,
+    x: def.x,
+    y: def.y,
+    radius: def.radius ?? CONFIG.SHIELD.RADIUS,
+    collected: false,
+  }));
+}
+
 function loadLevel(levelId = 1) {
   const levelCfg = getLevelConfig(levelId);
   state.level = levelCfg.id;
@@ -481,6 +504,7 @@ function loadLevel(levelId = 1) {
   initLinks(levelCfg.id);
   initEvidence(levelCfg.id);
   initBlockers(levelCfg.id);
+  initShields(levelCfg.id);
   resetPlayer(levelCfg.id);
 }
 
@@ -727,6 +751,9 @@ function initEvidence(levelId = state.level) {
       y,
       collected: false,
       analyzed: false,
+      corrupted: false,
+      corruptProgress: 0,
+      beingCorrupted: false,
       isReal: Boolean(def.isReal),
       timestamp: def.timestamp || "00:00:00",
       severity: def.severity || (def.isReal ? "HIGH" : "LOW"),
@@ -944,6 +971,10 @@ function getInventorySlotRect(index) {
 
 function collectEvidence(item) {
   if (!item || item.collected) return false;
+  if (item.corrupted) {
+    showToast("EVIDENCE CORRUPTED (UNREADABLE)", CONFIG.COLORS.red, 1.5);
+    return false;
+  }
 
   if (state.inventory.length >= CONFIG.INVENTORY.MAX_ITEMS) {
     showToast(`INVENTORY FULL (${CONFIG.INVENTORY.MAX_ITEMS}/${CONFIG.INVENTORY.MAX_ITEMS})`, CONFIG.COLORS.amber);
@@ -1542,6 +1573,16 @@ function checkBlockerCollisions() {
     const dy = player.y - b.y;
     const dist = Math.hypot(dx, dy);
     if (dist < player.radius + b.radius) {
+      if (state.elapsed < player.shieldUntil) {
+        // Shield deflects blocker hit
+        const nx = dist > 0.001 ? dx / dist : 1;
+        const ny = dist > 0.001 ? dy / dist : 0;
+        player.vx = nx * 130;
+        player.vy = ny * 130;
+        player.invulnUntil = state.elapsed + 0.35;
+        showToast("FIREWALL SHIELD BLOCKED HIT!", CONFIG.COLORS.cyan, 1.0);
+        break;
+      }
       // Stun player & grant brief invulnerability
       player.stunnedUntil = state.elapsed + CONFIG.COLLISION.STUN_DURATION;
       player.invulnUntil =
@@ -1577,6 +1618,55 @@ function checkBlockerCollisions() {
         showToast("WIPER HIT! STUNNED 1.5s", CONFIG.COLORS.red, 1.8);
       }
       break;
+    }
+  }
+}
+
+function updateCorruption(dt) {
+  const corruptRangePad = CONFIG.CORRUPTION.RANGE_PAD + CONFIG.EVIDENCE_STYLE.RADIUS;
+  for (const item of evidence) {
+    if (item.collected || item.corrupted) {
+      item.beingCorrupted = false;
+      continue;
+    }
+
+    let nearBlocker = false;
+    for (const b of blockers) {
+      const dist = Math.hypot(item.x - b.x, item.y - b.y);
+      if (dist <= b.radius + corruptRangePad) {
+        nearBlocker = true;
+        break;
+      }
+    }
+
+    item.beingCorrupted = nearBlocker;
+    if (nearBlocker) {
+      item.corruptProgress = Math.min(
+        item.corruptProgress + dt / CONFIG.CORRUPTION.DELAY,
+        1
+      );
+      if (item.corruptProgress >= 1) {
+        item.corrupted = true;
+        item.beingCorrupted = false;
+        showToast("WARNING: EVIDENCE CORRUPTED!", CONFIG.COLORS.red, 1.8);
+      }
+    }
+  }
+}
+
+function updateShields() {
+  for (const s of shields) {
+    if (s.collected) continue;
+    const dist = Math.hypot(player.x - s.x, player.y - s.y);
+    if (dist <= player.radius + s.radius + 4) {
+      s.collected = true;
+      player.shieldUntil = state.elapsed + CONFIG.SHIELD.DURATION;
+      showToast(
+        `FIREWALL SHIELD ACTIVE (${CONFIG.SHIELD.DURATION}s)`,
+        CONFIG.COLORS.cyan,
+        1.6
+      );
+      spawnScorePopup("SHIELD!", s.x, s.y - 16, CONFIG.COLORS.cyan);
     }
   }
 }
@@ -1619,6 +1709,8 @@ function update(dt) {
       }
       updatePlayer(dt);
       updateBlockers(dt);
+      updateCorruption(dt);
+      updateShields();
       checkBlockerCollisions();
       updateAnalysis(dt);
       {
@@ -2303,14 +2395,33 @@ function renderEvidence(alpha = 1) {
     const item = evidence[i];
     if (item.collected) continue;
 
-    const meta = CONFIG.EVIDENCE_STYLE.TYPES[item.type] || {
-      label: "DATA",
-      color: CONFIG.COLORS.cyan,
-    };
+    const meta = item.corrupted
+      ? { label: "CORRUPT", color: CONFIG.COLORS.red }
+      : CONFIG.EVIDENCE_STYLE.TYPES[item.type] || {
+          label: "DATA",
+          color: CONFIG.COLORS.cyan,
+        };
 
     const phase = state.elapsed * 3.8 + i * 0.9;
     const pulse = (Math.sin(phase) + 1) * 0.5;
     const outerR = r + 3 + pulse * 5;
+
+    // Corruption progress warning arc
+    if (!item.corrupted && item.corruptProgress > 0) {
+      ctx.save();
+      ctx.strokeStyle = CONFIG.COLORS.red;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(
+        item.x,
+        item.y,
+        r + 7,
+        -Math.PI / 2,
+        -Math.PI / 2 + item.corruptProgress * Math.PI * 2
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Pulsing outer ring
     ctx.save();
@@ -2344,6 +2455,57 @@ function renderEvidence(alpha = 1) {
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     ctx.fillText(meta.label, item.x, item.y + r + 4);
+  }
+
+  ctx.restore();
+}
+
+/* ==========================================================================
+   FIREWALL SHIELD PICKUPS
+   ========================================================================== */
+function renderShields(alpha = 1) {
+  if (!shields.length) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  for (const s of shields) {
+    if (s.collected) continue;
+    const pulse = (Math.sin(state.elapsed * 4.2) + 1) * 0.5;
+    const r = s.radius;
+
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.shadowColor = CONFIG.COLORS.cyan;
+    ctx.shadowBlur = 12 + pulse * 6;
+
+    // Outer pulsing ring
+    ctx.strokeStyle = `rgba(0, 229, 255, ${(0.25 + pulse * 0.35).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 4 + pulse * 4, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Shield polygon
+    ctx.fillStyle = "rgba(6, 18, 30, 0.94)";
+    ctx.strokeStyle = CONFIG.COLORS.cyan;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -r + 1);
+    ctx.lineTo(r - 1, -r * 0.45);
+    ctx.lineTo(r - 2, r * 0.25);
+    ctx.quadraticCurveTo(r * 0.5, r * 0.85, 0, r);
+    ctx.quadraticCurveTo(-r * 0.5, r * 0.85, -r + 2, r * 0.25);
+    ctx.lineTo(-r + 1, -r * 0.45);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = CONFIG.COLORS.cyan;
+    ctx.font = "bold 8px ui-monospace, Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText("SHIELD", 0, r + 5);
+    ctx.restore();
   }
 
   ctx.restore();
@@ -2451,6 +2613,21 @@ function renderPlayer(alpha = 1) {
     ? "#ffffff"
     : CONFIG.COLORS.cyan;
   const coreColor = isStunned ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
+
+  // Active firewall shield aura
+  if (state.elapsed < player.shieldUntil) {
+    const shieldPulse = (Math.sin(state.elapsed * 6) + 1) * 0.5;
+    ctx.save();
+    ctx.shadowColor = CONFIG.COLORS.cyan;
+    ctx.shadowBlur = 16;
+    ctx.strokeStyle = CONFIG.COLORS.cyan;
+    ctx.globalAlpha = alpha * (0.65 + shieldPulse * 0.3);
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.radius + 11, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Click target marker
   if (
@@ -3301,6 +3478,51 @@ function renderStateScreen() {
   }
 }
 
+function renderCorruptionHudIndicator() {
+  if (state.gameState !== GAME_STATE.PLAYING) return;
+  const corruptingAny = evidence.some((e) => !e.collected && !e.corrupted && e.beingCorrupted);
+  const corruptedCount = evidence.filter((e) => e.corrupted).length;
+  const shieldLeft = Math.max(0, player.shieldUntil - state.elapsed);
+  if (!corruptingAny && corruptedCount === 0 && shieldLeft <= 0) return;
+
+  const wy = CONFIG.HUD.HEIGHT + 50;
+  let wx = 24;
+  ctx.save();
+  ctx.font = `bold 10px ${CONFIG.HUD.FONT}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  if (corruptingAny || corruptedCount > 0) {
+    const warnText = corruptingAny
+      ? `! CORRUPTING EVIDENCE${corruptedCount > 0 ? ` (${corruptedCount} LOST)` : ""}`
+      : `! CORRUPTED: ${corruptedCount}`;
+    const ww = ctx.measureText(warnText).width + 16;
+    traceRoundedRect(wx, wy, ww, 20, 4);
+    ctx.fillStyle = "rgba(42, 8, 16, 0.92)";
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.COLORS.red;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = CONFIG.COLORS.red;
+    ctx.fillText(warnText, wx + 8, wy + 10.5);
+    wx += ww + 8;
+  }
+
+  if (shieldLeft > 0) {
+    const st = `SHIELD ${shieldLeft.toFixed(1)}s`;
+    const sw = ctx.measureText(st).width + 16;
+    traceRoundedRect(wx, wy, sw, 20, 4);
+    ctx.fillStyle = "rgba(6, 26, 40, 0.92)";
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.COLORS.cyan;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = CONFIG.COLORS.cyan;
+    ctx.fillText(st, wx + 8, wy + 10.5);
+  }
+  ctx.restore();
+}
+
 function renderScreenGlitch() {
   if (state.elapsed >= state.glitchUntil) return;
   const remaining = (state.glitchUntil - state.elapsed) / CONFIG.COLLISION.GLITCH_DURATION;
@@ -3361,6 +3583,7 @@ function render() {
   renderWinPathAnim();
   renderNodes(mapAlpha);
   renderEvidence(mapAlpha);
+  renderShields(mapAlpha);
   renderBlockers(mapAlpha);
   renderPlayer(mapAlpha);
   renderCollectPrompt();
@@ -3375,6 +3598,7 @@ function render() {
   renderPopups();
   renderStateScreen();
   renderHud();
+  renderCorruptionHudIndicator();
   renderScreenGlitch();
   renderDebugFps();
 }
