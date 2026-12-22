@@ -110,128 +110,6 @@ const CONFIG = {
       evidenceIds: [],
     },
   ],
-  LEVELS: {
-    1: {
-      id: 1,
-      name: "Training Network",
-      // Ordered chain of node IDs representing the attacker's intrusion path
-      intrusionPath: [
-        "email",
-        "workstation",
-        "firewall",
-        "database",
-        "fileserver",
-        "admin",
-      ],
-      // Extra legitimate-looking links so the full path isn't trivially obvious
-      decoyLinks: [
-        { from: "email", to: "firewall" },
-        { from: "firewall", to: "fileserver" },
-        { from: "workstation", to: "database" },
-        { from: "database", to: "admin" },
-      ],
-      evidence: [
-        // Real forensic chain: email -> workstation -> firewall -> database -> fileserver -> admin
-        {
-          id: "ev-1",
-          type: "log",
-          nodeId: "email",
-          offsetX: -12,
-          offsetY: 112,
-          isReal: true,
-          timestamp: "02:14:07",
-          severity: "MEDIUM",
-          clueText: "SMTP log: phishing attachment opened on Workstation",
-          pointsToNode: "workstation",
-        },
-        {
-          id: "ev-2",
-          type: "file",
-          nodeId: "workstation",
-          offsetX: 162,
-          offsetY: -20,
-          isReal: true,
-          timestamp: "02:16:42",
-          severity: "HIGH",
-          clueText: "dropper.bin beaconed through Firewall rule #14",
-          pointsToNode: "firewall",
-        },
-        {
-          id: "ev-3",
-          type: "packet",
-          nodeId: "firewall",
-          offsetX: 158,
-          offsetY: 102,
-          isReal: true,
-          timestamp: "02:19:15",
-          severity: "HIGH",
-          clueText: "Unusual TCP/5432 burst routed to Database",
-          pointsToNode: "database",
-        },
-        {
-          id: "ev-4",
-          type: "login",
-          nodeId: "database",
-          offsetX: 166,
-          offsetY: -18,
-          isReal: true,
-          timestamp: "02:23:58",
-          severity: "CRITICAL",
-          clueText: "Stolen svc_db creds staged dump on File Server",
-          pointsToNode: "fileserver",
-        },
-        {
-          id: "ev-5",
-          type: "file",
-          nodeId: "fileserver",
-          offsetX: 146,
-          offsetY: 112,
-          isReal: true,
-          timestamp: "02:27:31",
-          severity: "CRITICAL",
-          clueText: "exfil.7z pulled via elevated session from Admin PC",
-          pointsToNode: "admin",
-        },
-        // Decoy items (benign noise)
-        {
-          id: "ev-d1",
-          type: "packet",
-          nodeId: "email",
-          offsetX: 166,
-          offsetY: -18,
-          isReal: false,
-          timestamp: "01:58:12",
-          severity: "LOW",
-          clueText: "Routine TLS health-check to Firewall (benign)",
-          pointsToNode: "firewall",
-        },
-        {
-          id: "ev-d2",
-          type: "log",
-          nodeId: "firewall",
-          offsetX: 168,
-          offsetY: -20,
-          isReal: false,
-          timestamp: "02:05:44",
-          severity: "LOW",
-          clueText: "Scheduled AV signature sync from File Server",
-          pointsToNode: "fileserver",
-        },
-        {
-          id: "ev-d3",
-          type: "login",
-          nodeId: "database",
-          offsetX: 166,
-          offsetY: 98,
-          isReal: false,
-          timestamp: "02:10:03",
-          severity: "LOW",
-          clueText: "Verified DBA backup job from Admin PC",
-          pointsToNode: "admin",
-        },
-      ],
-    },
-  },
   EVIDENCE_STYLE: {
     RADIUS: 13,
     TYPES: {
@@ -306,6 +184,105 @@ const CONFIG = {
     ACCURACY_PER_ATTEMPT_LEFT: 100,
   },
 };
+
+/* ==========================================================================
+   LEVEL DEFINITIONS (Array — loaded dynamically by loadLevel)
+   ========================================================================== */
+const LEVELS = [
+  {
+    id: 1,
+    name: "Training Network",
+    objective: "Trace Email Gateway -> Admin PC",
+    timeLimit: null, // No countdown: timer counts up and affects speed bonus
+    showHints: true,
+    hints: [
+      "Collect evidence",
+      "Analyze it in the console",
+      "Build the path",
+    ],
+    playerStart: { x: 140, y: 310 },
+    nodes: [
+      { id: "email", label: "Email Gateway", x: 76, y: 170, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "workstation", label: "Workstation", x: 76, y: 380, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "firewall", label: "Firewall", x: 384, y: 170, w: 132, h: 88, compromised: false, evidenceIds: [] },
+      { id: "admin", label: "Admin PC", x: 384, y: 380, w: 132, h: 88, compromised: false, evidenceIds: [] },
+    ],
+    // 3-step intrusion path (3 hops across 4 nodes)
+    intrusionPath: ["email", "workstation", "firewall", "admin"],
+    decoyLinks: [
+      { from: "email", to: "firewall" },
+      { from: "workstation", to: "admin" },
+    ],
+    // 5 evidence items: 3 real + 2 decoys
+    evidence: [
+      {
+        id: "l1-ev-1",
+        type: "log",
+        nodeId: "email",
+        offsetX: 66,
+        offsetY: 136,
+        isReal: true,
+        timestamp: "02:14:07",
+        severity: "MEDIUM",
+        clueText: "SMTP log: phishing attachment opened on Workstation",
+        pointsToNode: "workstation",
+      },
+      {
+        id: "l1-ev-2",
+        type: "file",
+        nodeId: "workstation",
+        offsetX: 176,
+        offsetY: -22,
+        isReal: true,
+        timestamp: "02:16:42",
+        severity: "HIGH",
+        clueText: "dropper.bin beaconed outbound through Firewall",
+        pointsToNode: "firewall",
+      },
+      {
+        id: "l1-ev-3",
+        type: "login",
+        nodeId: "firewall",
+        offsetX: 172,
+        offsetY: 118,
+        isReal: true,
+        timestamp: "02:21:19",
+        severity: "CRITICAL",
+        clueText: "Elevated tunnel opened directly to Admin PC",
+        pointsToNode: "admin",
+      },
+      {
+        id: "l1-d1",
+        type: "packet",
+        nodeId: "email",
+        offsetX: 214,
+        offsetY: -18,
+        isReal: false,
+        timestamp: "01:58:12",
+        severity: "LOW",
+        clueText: "Routine TLS health-check to Firewall",
+        pointsToNode: "firewall",
+      },
+      {
+        id: "l1-d2",
+        type: "log",
+        nodeId: "workstation",
+        offsetX: 214,
+        offsetY: 114,
+        isReal: false,
+        timestamp: "02:05:44",
+        severity: "LOW",
+        clueText: "Scheduled AV signature sync",
+        pointsToNode: "admin",
+      },
+    ],
+    blockers: [],
+  },
+];
+
+function getLevelConfig(levelId = state.level) {
+  return LEVELS.find((lvl) => lvl.id === levelId) || LEVELS[0];
+}
 
 /* ==========================================================================
    CANVAS SETUP
@@ -389,9 +366,14 @@ const player = {
   trail: [],
 };
 
-function resetPlayer() {
-  player.x = CONFIG.PLAYER.START_X;
-  player.y = CONFIG.PLAYER.START_Y;
+function resetPlayer(levelId = state.level) {
+  const levelCfg = getLevelConfig(levelId);
+  const start = levelCfg.playerStart || {
+    x: CONFIG.PLAYER.START_X,
+    y: CONFIG.PLAYER.START_Y,
+  };
+  player.x = start.x;
+  player.y = start.y;
   player.vx = 0;
   player.vy = 0;
   player.radius = CONFIG.PLAYER.RADIUS;
@@ -441,15 +423,19 @@ function getRestartButtonRect() {
 }
 
 function restartLevel(levelId = state.level) {
-  state.level = levelId;
-  const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
-  state.timer = levelCfg.timeLimit ? levelCfg.timeLimit : 0;
-  initNodes();
-  initLinks(levelId);
-  initEvidence(levelId);
-  resetPlayer();
+  loadLevel(levelId);
   setGameState(GAME_STATE.PLAYING);
-  showToast(`LEVEL ${levelId} RESTARTED`, CONFIG.COLORS.cyan, 1.2);
+  showToast(`LEVEL ${state.level} RESTARTED`, CONFIG.COLORS.cyan, 1.2);
+}
+
+function loadLevel(levelId = 1) {
+  const levelCfg = getLevelConfig(levelId);
+  state.level = levelCfg.id;
+  state.timer = levelCfg.timeLimit ? levelCfg.timeLimit : 0;
+  initNodes(levelCfg.id);
+  initLinks(levelCfg.id);
+  initEvidence(levelCfg.id);
+  resetPlayer(levelCfg.id);
 }
 
 function tryAddNodeToPath(nodeId) {
@@ -542,7 +528,7 @@ function submitPath() {
     return false;
   }
 
-  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const levelCfg = getLevelConfig(state.level);
   const expected = levelCfg.intrusionPath;
 
   // Find the first differing step without revealing the expected node
@@ -626,8 +612,10 @@ function getNodeCenter(node) {
   };
 }
 
-function initNodes() {
-  nodes = CONFIG.NODES.map((def) => ({
+function initNodes(levelId = state.level) {
+  const levelCfg = getLevelConfig(levelId);
+  const defs = levelCfg.nodes || CONFIG.NODES;
+  nodes = defs.map((def) => ({
     id: def.id,
     label: def.label,
     x: def.x,
@@ -641,7 +629,7 @@ function initNodes() {
 }
 
 function initLinks(levelId = state.level) {
-  const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
+  const levelCfg = getLevelConfig(levelId);
   const path = levelCfg.intrusionPath;
   const built = [];
 
@@ -670,7 +658,7 @@ function initLinks(levelId = state.level) {
 }
 
 function initEvidence(levelId = state.level) {
-  const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
+  const levelCfg = getLevelConfig(levelId);
   for (const node of nodes) {
     node.evidenceIds = [];
     node.highlighted = false;
@@ -1438,7 +1426,7 @@ function update(dt) {
     case GAME_STATE.MENU:
       break;
     case GAME_STATE.PLAYING: {
-      const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+      const levelCfg = getLevelConfig(state.level);
       if (levelCfg.timeLimit) {
         state.timer = Math.max(0, state.timer - dt);
         if (state.timer <= 0) {
@@ -1684,7 +1672,7 @@ function renderPathToolbar() {
     return;
   }
 
-  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const levelCfg = getLevelConfig(state.level);
   const targetLen = levelCfg.intrusionPath.length;
   const curLen = state.playerPath.length;
 
@@ -1777,7 +1765,7 @@ function renderPathToolbar() {
 
 function renderWinPathAnim() {
   if (state.gameState !== GAME_STATE.WIN) return;
-  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const levelCfg = getLevelConfig(state.level);
   const path = levelCfg.intrusionPath;
   if (path.length < 2) return;
 
@@ -2690,6 +2678,56 @@ function renderInventoryBar() {
   ctx.restore();
 }
 
+/* ==========================================================================
+   STEP-BY-STEP TRAINING HINTS (Level 1)
+   ========================================================================== */
+function getActiveTrainingHint() {
+  const levelCfg = getLevelConfig(state.level);
+  if (!levelCfg.showHints || !Array.isArray(levelCfg.hints) || levelCfg.hints.length === 0) {
+    return null;
+  }
+
+  const collected = evidence.filter((e) => e.collected).length;
+  const analyzed = evidence.filter((e) => e.analyzed).length;
+
+  if (collected === 0) {
+    return { step: 1, total: 3, text: levelCfg.hints[0] }; // "Collect evidence"
+  }
+  if (analyzed === 0) {
+    return { step: 2, total: 3, text: levelCfg.hints[1] }; // "Analyze it in the console"
+  }
+  return { step: 3, total: 3, text: levelCfg.hints[2] }; // "Build the path"
+}
+
+function renderTrainingHint() {
+  if (state.gameState !== GAME_STATE.PLAYING) return;
+  const hint = getActiveTrainingHint();
+  if (!hint) return;
+
+  const text = `HINT ${hint.step}/${hint.total}: ${hint.text}`;
+  const x = 340;
+  const y = 540;
+
+  ctx.save();
+  ctx.font = `bold 12px ${CONFIG.HUD.FONT}`;
+  const padX = 14;
+  const w = ctx.measureText(text).width + padX * 2;
+  const h = 26;
+
+  traceRoundedRect(x - w / 2, y - h / 2, w, h, 13);
+  ctx.fillStyle = "rgba(6, 12, 21, 0.9)";
+  ctx.fill();
+  ctx.strokeStyle = CONFIG.COLORS.cyan;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = CONFIG.COLORS.cyan;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
+  ctx.restore();
+}
+
 function renderToast() {
   if (!state.toastText || state.elapsed >= state.toastUntil) {
     return;
@@ -2753,7 +2791,7 @@ function renderHud() {
   const h = CONFIG.HUD.HEIGHT;
   const font = CONFIG.HUD.FONT;
   const padX = CONFIG.HUD.PAD_X;
-  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const levelCfg = getLevelConfig(state.level);
 
   const collectedCount = evidence.filter((e) => e.collected).length;
   const totalEvidence = evidence.length;
@@ -2782,7 +2820,7 @@ function renderHud() {
 
   ctx.fillStyle = CONFIG.COLORS.muted;
   ctx.font = `10px ${font}`;
-  ctx.fillText("OBJ: Trace Email Gateway -> Admin PC", padX, 42);
+  ctx.fillText(`OBJ: ${levelCfg.objective || "Trace Email Gateway -> Admin PC"}`, padX, 42);
 
   // Metric pills
   const metrics = [
@@ -3021,6 +3059,7 @@ function render() {
     renderInventoryBar();
   }
   renderToast();
+  renderTrainingHint();
   renderPopups();
   renderStateScreen();
   renderHud();
@@ -3049,10 +3088,7 @@ function loop(timestamp) {
 function init() {
   buildStaticBackground();
   initStreams();
-  initNodes();
-  initLinks(state.level);
-  initEvidence(state.level);
-  resetPlayer();
+  loadLevel(state.level);
   bindInput();
   requestAnimationFrame(loop);
 }
