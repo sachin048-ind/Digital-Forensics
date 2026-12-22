@@ -43,6 +43,73 @@ const CONFIG = {
     STREAM_COL_WIDTH: 24,
     STREAM_FONT_SIZE: 12,
   },
+  NODE_DEFAULTS: {
+    W: 140,
+    H: 92,
+    RADIUS: 10,
+  },
+  NODES: [
+    {
+      id: "email",
+      label: "Email Gateway",
+      x: 110,
+      y: 150,
+      w: 140,
+      h: 92,
+      compromised: false,
+      evidenceIds: [],
+    },
+    {
+      id: "workstation",
+      label: "Workstation",
+      x: 110,
+      y: 360,
+      w: 140,
+      h: 92,
+      compromised: false,
+      evidenceIds: [],
+    },
+    {
+      id: "firewall",
+      label: "Firewall",
+      x: 410,
+      y: 150,
+      w: 140,
+      h: 92,
+      compromised: false,
+      evidenceIds: [],
+    },
+    {
+      id: "fileserver",
+      label: "File Server",
+      x: 710,
+      y: 150,
+      w: 140,
+      h: 92,
+      compromised: false,
+      evidenceIds: [],
+    },
+    {
+      id: "database",
+      label: "Database",
+      x: 410,
+      y: 360,
+      w: 140,
+      h: 92,
+      compromised: false,
+      evidenceIds: [],
+    },
+    {
+      id: "admin",
+      label: "Admin PC",
+      x: 710,
+      y: 360,
+      w: 140,
+      h: 92,
+      compromised: false,
+      evidenceIds: [],
+    },
+  ],
 };
 
 /* ==========================================================================
@@ -84,6 +151,21 @@ const state = {
   timer: 0,
   streams: [],
 };
+
+let nodes = [];
+
+function initNodes() {
+  nodes = CONFIG.NODES.map((def) => ({
+    id: def.id,
+    label: def.label,
+    x: def.x,
+    y: def.y,
+    w: def.w,
+    h: def.h,
+    compromised: Boolean(def.compromised),
+    evidenceIds: Array.isArray(def.evidenceIds) ? [...def.evidenceIds] : [],
+  }));
+}
 
 function setGameState(nextState) {
   if (!Object.values(GAME_STATE).includes(nextState)) {
@@ -386,12 +468,209 @@ function renderBackground() {
   ctx.drawImage(bgOverlayCanvas, 0, 0);
 }
 
+/* ==========================================================================
+   NETWORK NODES
+   ========================================================================== */
+function traceRoundedRect(x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function drawNodeIcon(id, cx, cy, color) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  switch (id) {
+    case "email": {
+      // Envelope outline + flap
+      ctx.strokeRect(cx - 18, cy - 11, 36, 22);
+      ctx.beginPath();
+      ctx.moveTo(cx - 18, cy - 11);
+      ctx.lineTo(cx, cy + 2);
+      ctx.lineTo(cx + 18, cy - 11);
+      ctx.stroke();
+      break;
+    }
+    case "workstation": {
+      // Monitor screen + stand + base
+      ctx.strokeRect(cx - 17, cy - 13, 34, 21);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + 8);
+      ctx.lineTo(cx, cy + 14);
+      ctx.moveTo(cx - 10, cy + 14);
+      ctx.lineTo(cx + 10, cy + 14);
+      // Terminal prompt line inside screen
+      ctx.moveTo(cx - 10, cy - 5);
+      ctx.lineTo(cx - 5, cy - 2);
+      ctx.lineTo(cx - 10, cy + 1);
+      ctx.moveTo(cx - 2, cy + 1);
+      ctx.lineTo(cx + 7, cy + 1);
+      ctx.stroke();
+      break;
+    }
+    case "firewall": {
+      // Shield + brick-line bar
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 15);
+      ctx.lineTo(cx + 15, cy - 9);
+      ctx.lineTo(cx + 13, cy + 4);
+      ctx.quadraticCurveTo(cx + 9, cy + 12, cx, cy + 16);
+      ctx.quadraticCurveTo(cx - 9, cy + 12, cx - 13, cy + 4);
+      ctx.lineTo(cx - 15, cy - 9);
+      ctx.closePath();
+      ctx.stroke();
+      // Inner flame/lock bar
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy - 2);
+      ctx.lineTo(cx + 8, cy - 2);
+      ctx.moveTo(cx - 6, cy + 4);
+      ctx.lineTo(cx + 6, cy + 4);
+      ctx.moveTo(cx, cy - 8);
+      ctx.lineTo(cx, cy + 9);
+      ctx.stroke();
+      break;
+    }
+    case "fileserver": {
+      // Stacked server rack units + status LEDs
+      for (let i = -1; i <= 1; i++) {
+        const ry = cy + i * 10 - 4;
+        ctx.strokeRect(cx - 17, ry, 34, 8);
+        ctx.beginPath();
+        ctx.arc(cx + 11, ry + 4, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(cx - 12, ry + 4);
+        ctx.lineTo(cx + 2, ry + 4);
+        ctx.stroke();
+      }
+      break;
+    }
+    case "database": {
+      // Stacked cylinder ellipses + side rails
+      ctx.beginPath();
+      ctx.ellipse(cx, cy - 10, 15, 5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(cx - 15, cy - 10);
+      ctx.lineTo(cx - 15, cy + 10);
+      ctx.moveTo(cx + 15, cy - 10);
+      ctx.lineTo(cx + 15, cy + 10);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 15, 5, 0, 0, Math.PI);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 10, 15, 5, 0, 0, Math.PI);
+      ctx.stroke();
+      break;
+    }
+    case "admin": {
+      // Monitor + user/shield badge inside + crown/key indicator
+      ctx.strokeRect(cx - 18, cy - 12, 36, 22);
+      ctx.beginPath();
+      ctx.moveTo(cx - 21, cy + 13);
+      ctx.lineTo(cx + 21, cy + 13);
+      ctx.stroke();
+      // Key icon inside screen
+      ctx.beginPath();
+      ctx.arc(cx - 6, cy - 1, 4.5, 0, Math.PI * 2);
+      ctx.moveTo(cx - 1.5, cy - 1);
+      ctx.lineTo(cx + 10, cy - 1);
+      ctx.moveTo(cx + 5, cy - 1);
+      ctx.lineTo(cx + 5, cy + 4);
+      ctx.moveTo(cx + 9, cy - 1);
+      ctx.lineTo(cx + 9, cy + 3);
+      ctx.stroke();
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderNodes(alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const r = CONFIG.NODE_DEFAULTS.RADIUS;
+
+  for (const node of nodes) {
+    const strokeColor = node.compromised ? CONFIG.COLORS.red : CONFIG.COLORS.cyan;
+    const iconColor = node.compromised ? CONFIG.COLORS.red : CONFIG.COLORS.neonGreen;
+    const glowColor = node.compromised
+      ? "rgba(255, 59, 92, 0.38)"
+      : "rgba(0, 229, 255, 0.28)";
+
+    // Outer glow + dark translucent body
+    ctx.save();
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = 16;
+    traceRoundedRect(node.x, node.y, node.w, node.h, r);
+    ctx.fillStyle = "rgba(9, 17, 29, 0.9)";
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp neon border
+    traceRoundedRect(node.x, node.y, node.w, node.h, r);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1.75;
+    ctx.stroke();
+
+    // Subtle inner top highlight bar
+    traceRoundedRect(node.x + 6, node.y + 6, node.w - 12, 3, 1.5);
+    ctx.fillStyle = node.compromised
+      ? "rgba(255, 59, 92, 0.35)"
+      : "rgba(0, 229, 255, 0.22)";
+    ctx.fill();
+
+    // Icon centered in upper portion of node
+    const cx = node.x + node.w / 2;
+    const iconY = node.y + 39;
+    drawNodeIcon(node.id, cx, iconY, iconColor);
+
+    // Label below icon
+    ctx.fillStyle = CONFIG.COLORS.text;
+    ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(node.label, cx, node.y + node.h - 17);
+  }
+
+  ctx.restore();
+}
+
 function renderStateScreen() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
   const cx = CONFIG.WIDTH / 2;
   const cy = CONFIG.HEIGHT / 2;
+
+  if (state.gameState === GAME_STATE.PLAYING) {
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    ctx.fillText("P / ESC: Pause  |  F3: FPS overlay", cx, CONFIG.HEIGHT - 22);
+    return;
+  }
+
+  ctx.fillStyle = "rgba(3, 6, 10, 0.58)";
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   ctx.fillStyle = CONFIG.COLORS.accent;
   ctx.font = "bold 28px ui-monospace, Consolas, monospace";
@@ -413,8 +692,6 @@ function renderStateScreen() {
   ctx.font = "13px ui-monospace, Consolas, monospace";
   if (state.gameState === GAME_STATE.MENU) {
     ctx.fillText("Press ENTER to start  |  F3: FPS overlay", cx, cy + 42);
-  } else if (state.gameState === GAME_STATE.PLAYING) {
-    ctx.fillText("Press P / ESC to pause  |  F3: FPS overlay", cx, cy + 42);
   } else if (state.gameState === GAME_STATE.PAUSED) {
     ctx.fillText("Press P / ESC to resume  |  F3: FPS overlay", cx, cy + 42);
   } else {
@@ -451,6 +728,7 @@ function renderDebugFps() {
 
 function render() {
   renderBackground();
+  renderNodes(state.gameState === GAME_STATE.MENU ? 0.55 : 1);
   renderStateScreen();
   renderDebugFps();
 }
@@ -477,6 +755,7 @@ function loop(timestamp) {
 function init() {
   buildStaticBackground();
   initStreams();
+  initNodes();
   bindInput();
   requestAnimationFrame(loop);
 }
