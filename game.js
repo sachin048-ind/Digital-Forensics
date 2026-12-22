@@ -44,68 +44,68 @@ const CONFIG = {
     STREAM_FONT_SIZE: 12,
   },
   NODE_DEFAULTS: {
-    W: 140,
-    H: 92,
+    W: 132,
+    H: 88,
     RADIUS: 10,
   },
   NODES: [
     {
       id: "email",
       label: "Email Gateway",
-      x: 110,
+      x: 56,
       y: 150,
-      w: 140,
-      h: 92,
+      w: 132,
+      h: 88,
       compromised: false,
       evidenceIds: [],
     },
     {
       id: "workstation",
       label: "Workstation",
-      x: 110,
+      x: 56,
       y: 360,
-      w: 140,
-      h: 92,
+      w: 132,
+      h: 88,
       compromised: false,
       evidenceIds: [],
     },
     {
       id: "firewall",
       label: "Firewall",
-      x: 410,
+      x: 274,
       y: 150,
-      w: 140,
-      h: 92,
+      w: 132,
+      h: 88,
       compromised: false,
       evidenceIds: [],
     },
     {
       id: "fileserver",
       label: "File Server",
-      x: 710,
+      x: 492,
       y: 150,
-      w: 140,
-      h: 92,
+      w: 132,
+      h: 88,
       compromised: false,
       evidenceIds: [],
     },
     {
       id: "database",
       label: "Database",
-      x: 410,
+      x: 274,
       y: 360,
-      w: 140,
-      h: 92,
+      w: 132,
+      h: 88,
       compromised: false,
       evidenceIds: [],
     },
     {
       id: "admin",
       label: "Admin PC",
-      x: 710,
+      x: 492,
       y: 360,
-      w: 140,
-      h: 92,
+      w: 132,
+      h: 88,
       compromised: false,
       evidenceIds: [],
     },
@@ -136,7 +136,7 @@ const CONFIG = {
           id: "ev-1",
           type: "log",
           nodeId: "email",
-          offsetX: -18,
+          offsetX: -12,
           offsetY: 112,
           isReal: true,
           clueText: "SMTP log: phishing attachment opened on Workstation",
@@ -146,8 +146,8 @@ const CONFIG = {
           id: "ev-2",
           type: "file",
           nodeId: "workstation",
-          offsetX: 164,
-          offsetY: -22,
+          offsetX: 162,
+          offsetY: -20,
           isReal: true,
           clueText: "dropper.bin beaconed through Firewall rule #14",
           pointsToNode: "firewall",
@@ -156,8 +156,8 @@ const CONFIG = {
           id: "ev-3",
           type: "packet",
           nodeId: "firewall",
-          offsetX: 164,
-          offsetY: 74,
+          offsetX: 158,
+          offsetY: 102,
           isReal: true,
           clueText: "Unusual TCP/5432 burst routed to Database",
           pointsToNode: "database",
@@ -176,7 +176,7 @@ const CONFIG = {
           id: "ev-5",
           type: "file",
           nodeId: "fileserver",
-          offsetX: 162,
+          offsetX: 146,
           offsetY: 112,
           isReal: true,
           clueText: "exfil.7z pulled via elevated session from Admin PC",
@@ -187,8 +187,8 @@ const CONFIG = {
           id: "ev-d1",
           type: "packet",
           nodeId: "email",
-          offsetX: 168,
-          offsetY: -16,
+          offsetX: 166,
+          offsetY: -18,
           isReal: false,
           clueText: "Routine TLS health-check to Firewall (benign)",
           pointsToNode: "firewall",
@@ -198,7 +198,7 @@ const CONFIG = {
           type: "log",
           nodeId: "firewall",
           offsetX: 168,
-          offsetY: -22,
+          offsetY: -20,
           isReal: false,
           clueText: "Scheduled AV signature sync from File Server",
           pointsToNode: "fileserver",
@@ -208,7 +208,7 @@ const CONFIG = {
           type: "login",
           nodeId: "database",
           offsetX: 166,
-          offsetY: 96,
+          offsetY: 98,
           isReal: false,
           clueText: "Verified DBA backup job from Admin PC",
           pointsToNode: "admin",
@@ -232,13 +232,13 @@ const CONFIG = {
     PACKET_RADIUS: 3.2,
   },
   MAP_BOUNDS: {
-    LEFT: 30,
-    RIGHT: 930,
+    LEFT: 24,
+    RIGHT: 658,
     TOP: 68,
     BOTTOM: 572,
   },
   PLAYER: {
-    START_X: 180,
+    START_X: 122,
     START_Y: 295,
     RADIUS: 14,
     ACCEL: 1700,
@@ -254,6 +254,13 @@ const CONFIG = {
     SLOT_W: 64,
     SLOT_H: 42,
     SLOT_GAP: 10,
+  },
+  CONSOLE: {
+    X: 676,
+    Y: 72,
+    W: 262,
+    H: 496,
+    ANALYZE_DURATION: 1.8,
   },
 };
 
@@ -296,6 +303,8 @@ const state = {
   timer: 0,
   streams: [],
   inventory: [],
+  selectedSlot: 0,
+  analysis: null, // { itemId, progress, text, typedChars }
   nearbyEvidenceId: null,
   pickupAnims: [],
   toastText: "",
@@ -416,8 +425,73 @@ function initEvidence(levelId = state.level) {
   });
 
   state.inventory = [];
+  state.selectedSlot = 0;
+  state.analysis = null;
   state.nearbyEvidenceId = null;
   state.pickupAnims = [];
+}
+
+function getSelectedInventoryItem() {
+  return state.inventory[state.selectedSlot] || null;
+}
+
+function selectInventorySlot(index) {
+  if (index < 0 || index >= CONFIG.INVENTORY.MAX_ITEMS) return false;
+  state.selectedSlot = index;
+  return true;
+}
+
+function buildAnalysisText(item) {
+  const verdict = item.isReal ? "THREAT CONFIRMED" : "BENIGN DECOY";
+  const targetNode = getNodeById(item.pointsToNode);
+  const targetLabel = targetNode ? targetNode.label : item.pointsToNode;
+  if (item.isReal) {
+    return `${verdict}\n${item.clueText}\n-> Link target: ${targetLabel}`;
+  }
+  return `${verdict}\n${item.clueText}\n-> Ignore (false lead)`;
+}
+
+function startAnalysis() {
+  const item = getSelectedInventoryItem();
+  if (!item) {
+    showToast("NO ITEM IN SELECTED SLOT", CONFIG.COLORS.amber, 1.2);
+    return false;
+  }
+  if (item.analyzed) {
+    showToast("ALREADY ANALYZED", CONFIG.COLORS.cyan, 1.0);
+    return false;
+  }
+  if (state.analysis && state.analysis.itemId === item.id) {
+    return false;
+  }
+  state.analysis = {
+    itemId: item.id,
+    progress: 0,
+    duration: CONFIG.CONSOLE.ANALYZE_DURATION,
+    text: buildAnalysisText(item),
+    typedChars: 0,
+  };
+  return true;
+}
+
+function updateAnalysis(dt) {
+  if (!state.analysis) return;
+  const a = state.analysis;
+  a.progress = Math.min(a.progress + dt / a.duration, 1);
+  a.typedChars = Math.floor(a.progress * a.text.length);
+
+  if (a.progress >= 1) {
+    const item = state.inventory.find((e) => e.id === a.itemId);
+    if (item) {
+      item.analyzed = true;
+      showToast(
+        item.isReal ? "ANALYSIS: REAL THREAT" : "ANALYSIS: BENIGN DECOY",
+        item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted,
+        1.5
+      );
+    }
+    state.analysis = null;
+  }
 }
 
 function showToast(text, color = CONFIG.COLORS.amber, duration = 1.6) {
@@ -532,7 +606,8 @@ function handleKeyDown(e) {
     e.code === "ArrowUp" ||
     e.code === "ArrowDown" ||
     e.code === "ArrowLeft" ||
-    e.code === "ArrowRight"
+    e.code === "ArrowRight" ||
+    e.code === "Space"
   ) {
     e.preventDefault();
   }
@@ -559,6 +634,17 @@ function handleKeyDown(e) {
       if (target) {
         collectEvidence(target);
       }
+    } else if (e.code === "Space" && state.gameState === GAME_STATE.PLAYING) {
+      startAnalysis();
+    } else if (
+      state.gameState === GAME_STATE.PLAYING &&
+      (e.code === "Digit1" ||
+        e.code === "Digit2" ||
+        e.code === "Digit3" ||
+        e.code === "Digit4")
+    ) {
+      const slotIdx = Number(e.code.replace("Digit", "")) - 1;
+      selectInventorySlot(slotIdx);
     }
   }
 
@@ -596,6 +682,14 @@ function handleMouseDown(e) {
   input.mouseY = p.y;
   input.mouseDown = true;
   if (state.gameState === GAME_STATE.PLAYING) {
+    // Clicking an inventory slot selects it
+    for (let i = 0; i < CONFIG.INVENTORY.MAX_ITEMS; i++) {
+      const r = getInventorySlotRect(i);
+      if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
+        selectInventorySlot(i);
+        return;
+      }
+    }
     const clickedEv = getEvidenceAtPoint(p.x, p.y);
     if (
       clickedEv &&
@@ -916,6 +1010,7 @@ function update(dt) {
     case GAME_STATE.PLAYING:
       state.timer += dt;
       updatePlayer(dt);
+      updateAnalysis(dt);
       {
         const nearest = findNearestEvidence();
         state.nearbyEvidenceId = nearest ? nearest.id : null;
@@ -1502,6 +1597,220 @@ function renderPickupAnims() {
   }
 }
 
+/* ==========================================================================
+   ANALYSIS CONSOLE PANEL
+   ========================================================================== */
+function drawWrappedText(text, x, y, maxWidth, lineHeight) {
+  const paragraphs = text.split("\n");
+  let curY = y;
+
+  for (const para of paragraphs) {
+    const words = para.split(" ");
+    let line = "";
+    for (let i = 0; i < words.length; i++) {
+      const test = line ? `${line} ${words[i]}` : words[i];
+      if (ctx.measureText(test).width > maxWidth && line) {
+        ctx.fillText(line, x, curY);
+        line = words[i];
+        curY += lineHeight;
+      } else {
+        line = test;
+      }
+    }
+    if (line) {
+      ctx.fillText(line, x, curY);
+      curY += lineHeight;
+    } else {
+      curY += lineHeight * 0.5;
+    }
+  }
+  return curY;
+}
+
+function renderConsolePanel(alpha = 1) {
+  const { X, Y, W, H } = CONFIG.CONSOLE;
+  const pad = 14;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Panel backdrop
+  traceRoundedRect(X, Y, W, H, 8);
+  ctx.fillStyle = "rgba(6, 12, 21, 0.92)";
+  ctx.fill();
+  ctx.strokeStyle = CONFIG.COLORS.border;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Terminal header strip
+  ctx.fillStyle = "rgba(0, 229, 255, 0.1)";
+  ctx.fillRect(X + 1, Y + 1, W - 2, 32);
+  ctx.strokeStyle = CONFIG.COLORS.border;
+  ctx.beginPath();
+  ctx.moveTo(X, Y + 33.5);
+  ctx.lineTo(X + W, Y + 33.5);
+  ctx.stroke();
+
+  ctx.fillStyle = CONFIG.COLORS.cyan;
+  ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(">_ ANALYSIS CONSOLE", X + pad, Y + 17);
+
+  // Small status LED on right of header
+  const isRunning = Boolean(state.analysis);
+  ctx.fillStyle = isRunning ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
+  ctx.beginPath();
+  ctx.arc(X + W - 16, Y + 17, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  const item = getSelectedInventoryItem();
+  const contentX = X + pad;
+  const contentW = W - pad * 2;
+  let curY = Y + 52;
+
+  if (!item) {
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    ctx.textBaseline = "top";
+    curY = drawWrappedText(
+      "NO EVIDENCE SELECTED\n\nCollect items from the network map, then press 1-4 or click a slot.",
+      contentX,
+      curY,
+      contentW,
+      18
+    );
+    ctx.restore();
+    return;
+  }
+
+  const meta = CONFIG.EVIDENCE_STYLE.TYPES[item.type] || {
+    label: "DATA",
+    color: CONFIG.COLORS.cyan,
+  };
+  const srcNode = getNodeById(item.nodeId);
+  const srcLabel = srcNode ? srcNode.label : item.nodeId;
+
+  // Selected item card
+  traceRoundedRect(contentX, curY, contentW, 56, 6);
+  ctx.fillStyle = "rgba(12, 22, 36, 0.9)";
+  ctx.fill();
+  ctx.strokeStyle = meta.color;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  drawEvidenceIcon(item.type, contentX + 20, curY + 28, meta.color);
+
+  ctx.fillStyle = meta.color;
+  ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillText(`SLOT ${state.selectedSlot + 1}: ${meta.label}`, contentX + 38, curY + 11);
+
+  ctx.fillStyle = CONFIG.COLORS.muted;
+  ctx.font = "11px ui-monospace, Consolas, monospace";
+  ctx.fillText(`SRC: ${srcLabel}`, contentX + 38, curY + 30);
+
+  curY += 74;
+
+  // Analysis progress / status section
+  const isAnalyzingThis = state.analysis && state.analysis.itemId === item.id;
+
+  if (isAnalyzingThis) {
+    const pct = Math.round(state.analysis.progress * 100);
+    ctx.fillStyle = CONFIG.COLORS.amber;
+    ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+    ctx.fillText(`SCANNING ARTIFACT... ${pct}%`, contentX, curY);
+    curY += 18;
+
+    // Progress bar track
+    traceRoundedRect(contentX, curY, contentW, 12, 4);
+    ctx.fillStyle = "rgba(255, 176, 32, 0.14)";
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.COLORS.amber;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Progress bar fill
+    const fillW = Math.max(0, (contentW - 4) * state.analysis.progress);
+    if (fillW > 0) {
+      traceRoundedRect(contentX + 2, curY + 2, fillW, 8, 2);
+      ctx.fillStyle = CONFIG.COLORS.amber;
+      ctx.fill();
+    }
+    curY += 28;
+
+    // Typing-effect text
+    const typed = state.analysis.text.slice(0, state.analysis.typedChars);
+    const cursor = Math.floor(state.elapsed * 6) % 2 === 0 ? "_" : "";
+    ctx.fillStyle = CONFIG.COLORS.text;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    drawWrappedText(typed + cursor, contentX, curY, contentW, 18);
+  } else if (item.analyzed) {
+    const badgeColor = item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted;
+    ctx.fillStyle = badgeColor;
+    ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+    ctx.fillText(
+      item.isReal ? "STATUS: ANALYZED [REAL]" : "STATUS: ANALYZED [DECOY]",
+      contentX,
+      curY
+    );
+    curY += 18;
+
+    // Divider
+    ctx.strokeStyle = CONFIG.COLORS.border;
+    ctx.beginPath();
+    ctx.moveTo(contentX, curY);
+    ctx.lineTo(contentX + contentW, curY);
+    ctx.stroke();
+    curY += 14;
+
+    ctx.fillStyle = item.isReal ? CONFIG.COLORS.text : CONFIG.COLORS.muted;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    drawWrappedText(buildAnalysisText(item), contentX, curY, contentW, 18);
+  } else {
+    ctx.fillStyle = CONFIG.COLORS.cyan;
+    ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+    ctx.fillText("STATUS: UNANALYZED", contentX, curY);
+    curY += 22;
+
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    curY = drawWrappedText(
+      "Ready for forensic inspection.\n\nPress SPACE to run signature scan and reveal clue details.",
+      contentX,
+      curY,
+      contentW,
+      18
+    );
+
+    // Subtle action badge
+    const btnY = Y + H - 52;
+    traceRoundedRect(contentX, btnY, contentW, 34, 6);
+    ctx.fillStyle = "rgba(0, 229, 255, 0.12)";
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.COLORS.cyan;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.fillStyle = CONFIG.COLORS.cyan;
+    ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("SPACE: ANALYZE", contentX + contentW / 2, btnY + 17);
+  }
+
+  // Footer summary inside console
+  const analyzedCount = state.inventory.filter((e) => e.analyzed).length;
+  ctx.fillStyle = CONFIG.COLORS.muted;
+  ctx.font = "10px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  ctx.fillText(`ANALYZED: ${analyzedCount}/${state.inventory.length}`, contentX, Y + H - 10);
+
+  ctx.restore();
+}
+
 function renderInventoryBar() {
   const barH = CONFIG.INVENTORY.BAR_HEIGHT;
   const barY = CONFIG.HEIGHT - barH;
@@ -1532,6 +1841,7 @@ function renderInventoryBar() {
   for (let i = 0; i < CONFIG.INVENTORY.MAX_ITEMS; i++) {
     const rect = getInventorySlotRect(i);
     const item = state.inventory[i];
+    const isSelected = i === state.selectedSlot;
 
     traceRoundedRect(rect.x, rect.y, rect.w, rect.h, 6);
     if (item) {
@@ -1539,10 +1849,12 @@ function renderInventoryBar() {
         label: "DATA",
         color: CONFIG.COLORS.cyan,
       };
-      ctx.fillStyle = "rgba(11, 22, 36, 0.95)";
+      ctx.fillStyle = isSelected
+        ? "rgba(18, 36, 58, 0.98)"
+        : "rgba(11, 22, 36, 0.95)";
       ctx.fill();
-      ctx.strokeStyle = meta.color;
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = isSelected ? CONFIG.COLORS.text : meta.color;
+      ctx.lineWidth = isSelected ? 2.2 : 1.5;
       ctx.stroke();
 
       drawEvidenceIcon(item.type, rect.x + 20, rect.y + rect.h / 2, meta.color);
@@ -1552,14 +1864,26 @@ function renderInventoryBar() {
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(meta.label, rect.x + 33, rect.y + rect.h / 2 + 0.5);
+
+      // Analyzed status dot (top-right corner)
+      if (item.analyzed) {
+        ctx.fillStyle = item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted;
+        ctx.beginPath();
+        ctx.arc(rect.x + rect.w - 7, rect.y + 7, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
-      ctx.fillStyle = "rgba(12, 20, 32, 0.55)";
+      ctx.fillStyle = isSelected
+        ? "rgba(18, 30, 46, 0.78)"
+        : "rgba(12, 20, 32, 0.55)";
       ctx.fill();
-      ctx.strokeStyle = "rgba(110, 134, 160, 0.35)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = isSelected
+        ? CONFIG.COLORS.cyan
+        : "rgba(110, 134, 160, 0.35)";
+      ctx.lineWidth = isSelected ? 1.6 : 1;
       ctx.stroke();
 
-      ctx.fillStyle = "rgba(110, 134, 160, 0.45)";
+      ctx.fillStyle = isSelected ? CONFIG.COLORS.cyan : "rgba(110, 134, 160, 0.45)";
       ctx.font = "10px ui-monospace, Consolas, monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1572,7 +1896,7 @@ function renderInventoryBar() {
   ctx.font = "11px ui-monospace, Consolas, monospace";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  ctx.fillText("E / CLICK: Collect  |  P: Pause", CONFIG.WIDTH - 22, barY + barH / 2);
+  ctx.fillText("1-4: Select  |  SPACE: Analyze  |  P: Pause", CONFIG.WIDTH - 22, barY + barH / 2);
 
   ctx.restore();
 }
@@ -1681,6 +2005,7 @@ function render() {
   renderCollectPrompt();
   renderPickupAnims();
   if (state.gameState !== GAME_STATE.MENU) {
+    renderConsolePanel(mapAlpha);
     renderInventoryBar();
   }
   renderToast();
