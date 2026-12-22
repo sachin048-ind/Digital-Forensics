@@ -199,6 +199,39 @@ const CONFIG = {
     BTN_H: 34,
     BTN_GAP: 10,
   },
+  AUDIO: {
+    MASTER_GAIN: 0.3,
+    TICK_INTERVAL: 0.05, // minimum seconds between typing ticks
+    MUTE_BTN: { x: 814, y: 16, w: 30, h: 30 },
+  },
+  /* Procedural sounds: each note is an oscillator sweeping from -> to (Hz), starting `at` seconds in */
+  SOUNDS: {
+    pickup: [{ type: "square", from: 660, to: 1320, at: 0, dur: 0.09, gain: 0.25 }],
+    tick: [{ type: "square", from: 1900, to: 1700, at: 0, dur: 0.018, gain: 0.08 }],
+    granted: [
+      { type: "triangle", from: 880, to: 880, at: 0, dur: 0.1, gain: 0.5 },
+      { type: "triangle", from: 1318.5, to: 1318.5, at: 0.09, dur: 0.22, gain: 0.5 },
+    ],
+    stun: [
+      { type: "sawtooth", from: 110, to: 55, at: 0, dur: 0.45, gain: 0.55 },
+      { type: "square", from: 117, to: 58, at: 0, dur: 0.45, gain: 0.3 },
+    ],
+    wrong: [
+      { type: "square", from: 220, to: 220, at: 0, dur: 0.12, gain: 0.35 },
+      { type: "square", from: 165, to: 165, at: 0.16, dur: 0.22, gain: 0.35 },
+    ],
+    win: [
+      { type: "triangle", from: 523.25, to: 523.25, at: 0, dur: 0.16, gain: 0.55 },
+      { type: "triangle", from: 659.25, to: 659.25, at: 0.11, dur: 0.16, gain: 0.55 },
+      { type: "triangle", from: 783.99, to: 783.99, at: 0.22, dur: 0.16, gain: 0.55 },
+      { type: "triangle", from: 1046.5, to: 1046.5, at: 0.33, dur: 0.5, gain: 0.55 },
+    ],
+    lose: [
+      { type: "sawtooth", from: 392, to: 370, at: 0, dur: 0.28, gain: 0.3 },
+      { type: "sawtooth", from: 311, to: 294, at: 0.26, dur: 0.28, gain: 0.3 },
+      { type: "sawtooth", from: 233, to: 110, at: 0.52, dur: 0.7, gain: 0.35 },
+    ],
+  },
   COLLISION: {
     STUN_DURATION: 1.5,
     INVULN_DURATION: 2.5,
@@ -517,6 +550,67 @@ bgOverlayCanvas.height = CONFIG.HEIGHT;
 const bgOverlayCtx = bgOverlayCanvas.getContext("2d");
 
 /* ==========================================================================
+   AUDIO (procedural Web Audio, no asset files)
+   ========================================================================== */
+// Lives outside `state` so the mute choice survives restarts and level changes
+const audio = {
+  context: null,
+  master: null,
+  muted: false,
+  lastTickAt: 0,
+};
+
+/* Browsers only allow audio after a user gesture, so call this from input events */
+function unlockAudio() {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  if (!audio.context) {
+    audio.context = new AudioContextClass();
+    audio.master = audio.context.createGain();
+    audio.master.gain.value = audio.muted ? 0 : CONFIG.AUDIO.MASTER_GAIN;
+    audio.master.connect(audio.context.destination);
+  }
+  if (audio.context.state !== "running") {
+    audio.context.resume().catch(() => {}); // the next gesture retries
+  }
+}
+
+function playSound(name) {
+  const { context, master } = audio;
+  // Scheduling on a suspended context would replay a backlog on resume
+  if (!context || context.state !== "running" || audio.muted) return;
+
+  for (const note of CONFIG.SOUNDS[name]) {
+    const start = context.currentTime + note.at;
+    const end = start + note.dur;
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.type = note.type;
+    osc.frequency.setValueAtTime(note.from, start);
+    osc.frequency.exponentialRampToValueAtTime(note.to, end);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(note.gain, start + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
+    osc.connect(gain).connect(master);
+    osc.start(start);
+    osc.stop(end);
+  }
+}
+
+function playTypingTick() {
+  if (state.elapsed - audio.lastTickAt < CONFIG.AUDIO.TICK_INTERVAL) return;
+  audio.lastTickAt = state.elapsed;
+  playSound("tick");
+}
+
+function toggleMute() {
+  audio.muted = !audio.muted;
+  if (audio.master) {
+    audio.master.gain.value = audio.muted ? 0 : CONFIG.AUDIO.MASTER_GAIN;
+  }
+}
+
+/* ==========================================================================
    STATE
    ========================================================================== */
 const state = {
@@ -732,6 +826,7 @@ function goToMenu() {
 function loseLevel(reason) {
   state.loseReason = reason;
   showToast(reason, CONFIG.COLORS.red, 1.8);
+  playSound("lose");
   setGameState(GAME_STATE.LOSE);
 }
 
@@ -937,6 +1032,7 @@ function submitPath() {
     state.wrongStepIndex = -1;
     state.wrongFeedback = "";
     state.winAnimProgress = 0;
+    playSound("win");
     setGameState(GAME_STATE.WIN);
     return true;
   }
@@ -968,6 +1064,8 @@ function submitPath() {
     loseLevel("NO ATTEMPTS LEFT");
     return false;
   }
+
+  playSound("wrong");
 
   showToast(
     `${state.wrongFeedback}  |  -${penalty} PTS, +${CONFIG.SUBMISSION.WRONG_TIME_PENALTY}s`,
@@ -1188,7 +1286,11 @@ function updateAnalysis(dt) {
   if (!state.analysis) return;
   const a = state.analysis;
   a.progress = Math.min(a.progress + dt / a.duration, 1);
+  const typedBefore = a.typedChars;
   a.typedChars = Math.floor(a.progress * a.text.length);
+  if (a.text.slice(typedBefore, a.typedChars).trim()) {
+    playTypingTick();
+  }
 
   if (a.progress >= 1) {
     const item = state.inventory.find((e) => e.id === a.itemId);
@@ -1198,6 +1300,7 @@ function updateAnalysis(dt) {
       const px = CONFIG.CONSOLE.X + CONFIG.CONSOLE.W / 2;
       const py = CONFIG.CONSOLE.Y + 130;
       if (item.isReal) {
+        playSound("granted");
         state.combo += 1;
         const pts =
           CONFIG.SCORING.ANALYZE_REAL +
@@ -1292,6 +1395,7 @@ function collectEvidence(item) {
 
   item.collected = true;
   state.inventory.push(item);
+  playSound("pickup");
 
   // Scoring for collecting evidence (do not reveal isReal via popup text)
   const pts = item.isReal
@@ -1357,6 +1461,11 @@ function handleKeyDown(e) {
     if (!e.repeat) {
       state.showDebugFps = !state.showDebugFps;
     }
+    return;
+  }
+
+  if (e.code === "KeyK" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    toggleMute();
     return;
   }
 
@@ -1435,6 +1544,10 @@ function handleMouseDown(e) {
   const p = getCanvasPoint(e);
   input.mouseX = p.x;
   input.mouseY = p.y;
+  if (isPointInRect(p.x, p.y, CONFIG.AUDIO.MUTE_BTN)) {
+    toggleMute();
+    return;
+  }
   input.mouseDown = true;
   if (state.gameState === GAME_STATE.PLAYING || state.gameState === GAME_STATE.PAUSED || state.gameState === GAME_STATE.WIN || state.gameState === GAME_STATE.LOSE) {
     // Clicking the HUD Restart button works in any active/end state
@@ -1518,6 +1631,9 @@ function handleMouseUp() {
 }
 
 function bindInput() {
+  // Kept attached: some gestures (e.g. Escape) don't count, and contexts can be re-suspended
+  window.addEventListener("keydown", unlockAudio);
+  window.addEventListener("pointerdown", unlockAudio);
   window.addEventListener("keydown", handleKeyDown);
   window.addEventListener("keyup", handleKeyUp);
   canvas.addEventListener("mousemove", handleMouseMove);
@@ -1900,6 +2016,7 @@ function checkBlockerCollisions() {
         break;
       }
       // Stun player & grant brief invulnerability
+      playSound("stun");
       player.stunnedUntil = state.elapsed + CONFIG.COLLISION.STUN_DURATION;
       player.invulnUntil =
         state.elapsed +
@@ -3461,7 +3578,7 @@ function renderInventoryBar() {
   ctx.font = "11px ui-monospace, Consolas, monospace";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  ctx.fillText("1-4: Select  |  SPACE: Analyze  |  P: Pause", CONFIG.WIDTH - 22, barY + barH / 2);
+  ctx.fillText("1-4: Select | SPACE: Analyze | P: Pause | K: Mute", CONFIG.WIDTH - 22, barY + barH / 2);
 
   ctx.restore();
 }
@@ -3830,10 +3947,51 @@ function renderStateScreen() {
   ctx.fillStyle = CONFIG.COLORS.muted;
   ctx.font = "13px ui-monospace, Consolas, monospace";
   if (state.gameState === GAME_STATE.MENU) {
-    ctx.fillText("Press ENTER to start  |  F3: FPS overlay", cx, cy + 42);
+    ctx.fillText("Press ENTER to start  |  K: Mute  |  F3: FPS overlay", cx, cy + 42);
   } else if (state.gameState === GAME_STATE.PAUSED) {
-    ctx.fillText("Press P / ESC to resume  |  F3: FPS overlay", cx, cy + 42);
+    ctx.fillText("Press P / ESC to resume  |  K: Mute  |  F3: FPS overlay", cx, cy + 42);
   }
+}
+
+/* Speaker icon, drawn in every state (the HUD is hidden on the menu) */
+function renderMuteButton() {
+  const { x, y, w, h } = CONFIG.AUDIO.MUTE_BTN;
+  const hovered = isPointInRect(input.mouseX, input.mouseY, CONFIG.AUDIO.MUTE_BTN);
+  const color = audio.muted ? CONFIG.COLORS.red : CONFIG.COLORS.cyan;
+
+  ctx.save();
+  traceRoundedRect(x, y, w, h, 6);
+  ctx.fillStyle = hovered ? "rgba(24, 48, 71, 0.95)" : "rgba(11, 20, 34, 0.9)";
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  const cy = y + h / 2;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x + 6, cy - 3);
+  ctx.lineTo(x + 10, cy - 3);
+  ctx.lineTo(x + 15, cy - 8);
+  ctx.lineTo(x + 15, cy + 8);
+  ctx.lineTo(x + 10, cy + 3);
+  ctx.lineTo(x + 6, cy + 3);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  if (audio.muted) {
+    ctx.moveTo(x + 18, cy - 4);
+    ctx.lineTo(x + 25, cy + 4);
+    ctx.moveTo(x + 25, cy - 4);
+    ctx.lineTo(x + 18, cy + 4);
+  } else {
+    ctx.arc(x + 16, cy, 4, -Math.PI / 3, Math.PI / 3);
+    ctx.moveTo(x + 16 + 8 * Math.cos(-Math.PI / 3), cy + 8 * Math.sin(-Math.PI / 3));
+    ctx.arc(x + 16, cy, 8, -Math.PI / 3, Math.PI / 3);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 function renderCorruptionHudIndicator() {
@@ -3956,6 +4114,7 @@ function render() {
   renderPopups();
   renderStateScreen();
   renderHud();
+  renderMuteButton();
   renderCorruptionHudIndicator();
   renderScreenGlitch();
   renderDebugFps();
