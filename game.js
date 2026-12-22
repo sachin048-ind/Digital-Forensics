@@ -130,6 +130,99 @@ const CONFIG = {
         { from: "workstation", to: "database" },
         { from: "database", to: "admin" },
       ],
+      evidence: [
+        // Real forensic chain: email -> workstation -> firewall -> database -> fileserver -> admin
+        {
+          id: "ev-1",
+          type: "log",
+          nodeId: "email",
+          offsetX: -18,
+          offsetY: 112,
+          isReal: true,
+          clueText: "SMTP log: phishing attachment opened on Workstation",
+          pointsToNode: "workstation",
+        },
+        {
+          id: "ev-2",
+          type: "file",
+          nodeId: "workstation",
+          offsetX: 164,
+          offsetY: -22,
+          isReal: true,
+          clueText: "dropper.bin beaconed through Firewall rule #14",
+          pointsToNode: "firewall",
+        },
+        {
+          id: "ev-3",
+          type: "packet",
+          nodeId: "firewall",
+          offsetX: 164,
+          offsetY: 74,
+          isReal: true,
+          clueText: "Unusual TCP/5432 burst routed to Database",
+          pointsToNode: "database",
+        },
+        {
+          id: "ev-4",
+          type: "login",
+          nodeId: "database",
+          offsetX: 166,
+          offsetY: -18,
+          isReal: true,
+          clueText: "Stolen svc_db creds staged dump on File Server",
+          pointsToNode: "fileserver",
+        },
+        {
+          id: "ev-5",
+          type: "file",
+          nodeId: "fileserver",
+          offsetX: 162,
+          offsetY: 112,
+          isReal: true,
+          clueText: "exfil.7z pulled via elevated session from Admin PC",
+          pointsToNode: "admin",
+        },
+        // Decoy items (benign noise)
+        {
+          id: "ev-d1",
+          type: "packet",
+          nodeId: "email",
+          offsetX: 168,
+          offsetY: -16,
+          isReal: false,
+          clueText: "Routine TLS health-check to Firewall (benign)",
+          pointsToNode: "firewall",
+        },
+        {
+          id: "ev-d2",
+          type: "log",
+          nodeId: "firewall",
+          offsetX: 168,
+          offsetY: -22,
+          isReal: false,
+          clueText: "Scheduled AV signature sync from File Server",
+          pointsToNode: "fileserver",
+        },
+        {
+          id: "ev-d3",
+          type: "login",
+          nodeId: "database",
+          offsetX: 166,
+          offsetY: 96,
+          isReal: false,
+          clueText: "Verified DBA backup job from Admin PC",
+          pointsToNode: "admin",
+        },
+      ],
+    },
+  },
+  EVIDENCE_STYLE: {
+    RADIUS: 13,
+    TYPES: {
+      log: { label: "LOG", color: "#00e5ff" },
+      file: { label: "FILE", color: "#ffb020" },
+      packet: { label: "PKT", color: "#39ff88" },
+      login: { label: "AUTH", color: "#ff3b5c" },
     },
   },
   LINK_STYLE: {
@@ -198,6 +291,7 @@ const state = {
 
 let nodes = [];
 let links = [];
+let evidence = [];
 
 const player = {
   x: CONFIG.PLAYER.START_X,
@@ -276,6 +370,36 @@ function initLinks(levelId = state.level) {
   }
 
   links = built;
+}
+
+function initEvidence(levelId = state.level) {
+  const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
+  for (const node of nodes) {
+    node.evidenceIds = [];
+  }
+
+  evidence = (levelCfg.evidence || []).map((def) => {
+    const anchor = getNodeById(def.nodeId);
+    const x = anchor ? anchor.x + def.offsetX : 0;
+    const y = anchor ? anchor.y + def.offsetY : 0;
+
+    if (anchor) {
+      anchor.evidenceIds.push(def.id);
+    }
+
+    return {
+      id: def.id,
+      type: def.type,
+      nodeId: def.nodeId,
+      x,
+      y,
+      collected: false,
+      analyzed: false,
+      isReal: Boolean(def.isReal),
+      clueText: def.clueText,
+      pointsToNode: def.pointsToNode,
+    };
+  });
 }
 
 function setGameState(nextState) {
@@ -952,6 +1076,140 @@ function renderNodes(alpha = 1) {
 }
 
 /* ==========================================================================
+   EVIDENCE ITEMS
+   ========================================================================== */
+function drawEvidenceIcon(type, x, y, color) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  switch (type) {
+    case "log": {
+      // Document sheet with horizontal log lines
+      ctx.strokeRect(x - 6, y - 7, 12, 14);
+      ctx.beginPath();
+      ctx.moveTo(x - 3.5, y - 3.5);
+      ctx.lineTo(x + 3.5, y - 3.5);
+      ctx.moveTo(x - 3.5, y);
+      ctx.lineTo(x + 3.5, y);
+      ctx.moveTo(x - 3.5, y + 3.5);
+      ctx.lineTo(x + 1.5, y + 3.5);
+      ctx.stroke();
+      break;
+    }
+    case "file": {
+      // Dog-eared suspicious file with alert dot
+      ctx.beginPath();
+      ctx.moveTo(x - 6, y - 7);
+      ctx.lineTo(x + 2, y - 7);
+      ctx.lineTo(x + 6, y - 3);
+      ctx.lineTo(x + 6, y + 7);
+      ctx.lineTo(x - 6, y + 7);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + 2, y - 7);
+      ctx.lineTo(x + 2, y - 3);
+      ctx.lineTo(x + 6, y - 3);
+      ctx.stroke();
+      // Exclamation mark inside
+      ctx.beginPath();
+      ctx.moveTo(x, y - 2);
+      ctx.lineTo(x, y + 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y + 4.8, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case "packet": {
+      // Diamond network packet with inner node dot
+      ctx.beginPath();
+      ctx.moveTo(x, y - 7);
+      ctx.lineTo(x + 7, y);
+      ctx.lineTo(x, y + 7);
+      ctx.lineTo(x - 7, y);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case "login": {
+      // User badge / key-silhouette login record
+      ctx.beginPath();
+      ctx.arc(x, y - 3.5, 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y + 5.5, 5.5, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderEvidence(alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const r = CONFIG.EVIDENCE_STYLE.RADIUS;
+
+  for (let i = 0; i < evidence.length; i++) {
+    const item = evidence[i];
+    if (item.collected) continue;
+
+    const meta = CONFIG.EVIDENCE_STYLE.TYPES[item.type] || {
+      label: "DATA",
+      color: CONFIG.COLORS.cyan,
+    };
+
+    const phase = state.elapsed * 3.8 + i * 0.9;
+    const pulse = (Math.sin(phase) + 1) * 0.5;
+    const outerR = r + 3 + pulse * 5;
+
+    // Pulsing outer ring
+    ctx.save();
+    ctx.strokeStyle = meta.color;
+    ctx.globalAlpha = alpha * (0.18 + (1 - pulse) * 0.35);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(item.x, item.y, outerR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Main glowing badge circle
+    ctx.save();
+    ctx.shadowColor = meta.color;
+    ctx.shadowBlur = 10 + pulse * 6;
+    ctx.fillStyle = "rgba(8, 15, 26, 0.94)";
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.arc(item.x, item.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Distinct icon inside
+    drawEvidenceIcon(item.type, item.x, item.y, meta.color);
+
+    // Compact type tag below badge
+    ctx.fillStyle = meta.color;
+    ctx.font = "bold 9px ui-monospace, Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(meta.label, item.x, item.y + r + 4);
+  }
+
+  ctx.restore();
+}
+
+/* ==========================================================================
    PLAYER DRONE
    ========================================================================== */
 function renderPlayer(alpha = 1) {
@@ -1119,6 +1377,7 @@ function render() {
   renderBackground();
   renderLinks(mapAlpha);
   renderNodes(mapAlpha);
+  renderEvidence(mapAlpha);
   renderPlayer(mapAlpha);
   renderStateScreen();
   renderDebugFps();
@@ -1148,6 +1407,7 @@ function init() {
   initStreams();
   initNodes();
   initLinks(state.level);
+  initEvidence(state.level);
   resetPlayer();
   bindInput();
   requestAnimationFrame(loop);
