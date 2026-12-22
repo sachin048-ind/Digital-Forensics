@@ -250,7 +250,7 @@ const CONFIG = {
   MAP_BOUNDS: {
     LEFT: 24,
     RIGHT: 658,
-    TOP: 68,
+    TOP: 108,
     BOTTOM: 572,
   },
   PLAYER: {
@@ -273,10 +273,19 @@ const CONFIG = {
   },
   CONSOLE: {
     X: 676,
-    Y: 72,
+    Y: 112,
     W: 262,
-    H: 496,
+    H: 458,
     ANALYZE_DURATION: 1.8,
+  },
+  HUD: {
+    HEIGHT: 62,
+    FONT: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    PAD_X: 18,
+    RESTART_BTN: { x: 854, y: 16, w: 84, h: 30 },
+    CLEAR_BTN: { x: 544, y: 74, w: 78, h: 28 },
+    SUBMIT_BTN: { x: 676, y: 74, w: 262, h: 28 },
+    PATH_BAR: { x: 24, y: 74, w: 508, h: 28 },
   },
   SUBMISSION: {
     MAX_ATTEMPTS: 3,
@@ -420,11 +429,27 @@ function hasLinkBetween(idA, idB) {
 }
 
 function getClearButtonRect() {
-  return { x: 544, y: 20, w: 78, h: 28 };
+  return CONFIG.HUD.CLEAR_BTN;
 }
 
 function getSubmitButtonRect() {
-  return { x: 676, y: 20, w: 262, h: 28 };
+  return CONFIG.HUD.SUBMIT_BTN;
+}
+
+function getRestartButtonRect() {
+  return CONFIG.HUD.RESTART_BTN;
+}
+
+function restartLevel(levelId = state.level) {
+  state.level = levelId;
+  const levelCfg = CONFIG.LEVELS[levelId] || CONFIG.LEVELS[1];
+  state.timer = levelCfg.timeLimit ? levelCfg.timeLimit : 0;
+  initNodes();
+  initLinks(levelId);
+  initEvidence(levelId);
+  resetPlayer();
+  setGameState(GAME_STATE.PLAYING);
+  showToast(`LEVEL ${levelId} RESTARTED`, CONFIG.COLORS.cyan, 1.2);
 }
 
 function tryAddNodeToPath(nodeId) {
@@ -562,7 +587,11 @@ function submitPath() {
   state.scoreBreakdown.wrongPenalty += penalty;
   state.combo = 0;
   addScore(-penalty, 340, 240, `-${penalty}`);
-  state.timer += CONFIG.SUBMISSION.WRONG_TIME_PENALTY;
+  if (levelCfg.timeLimit) {
+    state.timer = Math.max(0, state.timer - CONFIG.SUBMISSION.WRONG_TIME_PENALTY);
+  } else {
+    state.timer += CONFIG.SUBMISSION.WRONG_TIME_PENALTY;
+  }
   state.attemptsLeft = Math.max(0, state.attemptsLeft - 1);
 
   if (mismatchIdx !== -1) {
@@ -1031,6 +1060,19 @@ function handleMouseDown(e) {
   input.mouseX = p.x;
   input.mouseY = p.y;
   input.mouseDown = true;
+  if (state.gameState === GAME_STATE.PLAYING || state.gameState === GAME_STATE.PAUSED || state.gameState === GAME_STATE.WIN || state.gameState === GAME_STATE.LOSE) {
+    // Clicking the HUD Restart button works in any active/end state
+    const restartBtn = getRestartButtonRect();
+    if (
+      p.x >= restartBtn.x &&
+      p.x <= restartBtn.x + restartBtn.w &&
+      p.y >= restartBtn.y &&
+      p.y <= restartBtn.y + restartBtn.h
+    ) {
+      restartLevel(state.level);
+      return;
+    }
+  }
   if (state.gameState === GAME_STATE.PLAYING) {
     // Clicking the Submit Path button
     const submitBtn = getSubmitButtonRect();
@@ -1395,8 +1437,18 @@ function update(dt) {
   switch (state.gameState) {
     case GAME_STATE.MENU:
       break;
-    case GAME_STATE.PLAYING:
-      state.timer += dt;
+    case GAME_STATE.PLAYING: {
+      const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+      if (levelCfg.timeLimit) {
+        state.timer = Math.max(0, state.timer - dt);
+        if (state.timer <= 0) {
+          showToast("TIME EXPIRED", CONFIG.COLORS.red, 1.8);
+          setGameState(GAME_STATE.LOSE);
+          break;
+        }
+      } else {
+        state.timer += dt;
+      }
       updatePlayer(dt);
       updateAnalysis(dt);
       {
@@ -1404,6 +1456,7 @@ function update(dt) {
         state.nearbyEvidenceId = nearest ? nearest.id : null;
       }
       break;
+    }
     case GAME_STATE.PAUSED:
       break;
     case GAME_STATE.WIN:
@@ -1644,7 +1697,8 @@ function renderPathToolbar() {
         .join(" > ")
     : "Click connected nodes to trace intrusion path";
 
-  traceRoundedRect(24, 20, 508, 28, 6);
+  const pb = CONFIG.HUD.PATH_BAR;
+  traceRoundedRect(pb.x, pb.y, pb.w, pb.h, 6);
   ctx.fillStyle = "rgba(6, 12, 21, 0.88)";
   ctx.fill();
   ctx.strokeStyle = CONFIG.COLORS.border;
@@ -1652,14 +1706,14 @@ function renderPathToolbar() {
   ctx.stroke();
 
   ctx.fillStyle = CONFIG.COLORS.cyan;
-  ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+  ctx.font = `bold 11px ${CONFIG.HUD.FONT}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, 34, 34);
+  ctx.fillText(label, pb.x + 10, pb.y + pb.h / 2);
 
   ctx.fillStyle = curLen ? CONFIG.COLORS.neonGreen : CONFIG.COLORS.muted;
-  ctx.font = "11px ui-monospace, Consolas, monospace";
-  ctx.fillText(pathText, 114, 34);
+  ctx.font = `11px ${CONFIG.HUD.FONT}`;
+  ctx.fillText(pathText, pb.x + 90, pb.y + pb.h / 2);
 
   // Clickable Clear button
   const btn = getClearButtonRect();
@@ -2683,6 +2737,136 @@ function renderPopups() {
   ctx.restore();
 }
 
+/* ==========================================================================
+   TOP HUD BAR
+   ========================================================================== */
+function formatTimer(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function renderHud() {
+  if (state.gameState === GAME_STATE.MENU) return;
+
+  const h = CONFIG.HUD.HEIGHT;
+  const font = CONFIG.HUD.FONT;
+  const padX = CONFIG.HUD.PAD_X;
+  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+
+  const collectedCount = evidence.filter((e) => e.collected).length;
+  const totalEvidence = evidence.length;
+  const analyzedCount = evidence.filter((e) => e.analyzed).length;
+
+  const isCountdown = Boolean(levelCfg.timeLimit);
+  const timerUrgent = isCountdown && state.timer <= 20;
+
+  ctx.save();
+  // Translucent dark HUD strip
+  ctx.fillStyle = "rgba(5, 10, 18, 0.94)";
+  ctx.fillRect(0, 0, CONFIG.WIDTH, h);
+  ctx.strokeStyle = CONFIG.COLORS.border;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, h + 0.5);
+  ctx.lineTo(CONFIG.WIDTH, h + 0.5);
+  ctx.stroke();
+
+  // Left: level name + objective
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = CONFIG.COLORS.cyan;
+  ctx.font = `bold 13px ${font}`;
+  ctx.fillText(`LVL ${levelCfg.id}: ${levelCfg.name.toUpperCase()}`, padX, 20);
+
+  ctx.fillStyle = CONFIG.COLORS.muted;
+  ctx.font = `10px ${font}`;
+  ctx.fillText("OBJ: Trace Email Gateway -> Admin PC", padX, 42);
+
+  // Metric pills
+  const metrics = [
+    {
+      label: "SCORE",
+      value: state.combo > 1 ? `${state.score} (x${state.combo})` : `${state.score}`,
+      color: CONFIG.COLORS.neonGreen,
+      x: 296,
+      w: 112,
+    },
+    {
+      label: isCountdown ? "TIME LEFT" : "TIME",
+      value: formatTimer(state.timer),
+      color: timerUrgent ? CONFIG.COLORS.red : CONFIG.COLORS.text,
+      x: 416,
+      w: 88,
+    },
+    {
+      label: "COLLECTED",
+      value: `${collectedCount}/${totalEvidence}`,
+      color: CONFIG.COLORS.cyan,
+      x: 512,
+      w: 92,
+    },
+    {
+      label: "ANALYZED",
+      value: `${analyzedCount}/${totalEvidence}`,
+      color: CONFIG.COLORS.amber,
+      x: 612,
+      w: 92,
+    },
+    {
+      label: "ATTEMPTS",
+      value: `${state.attemptsLeft}/${CONFIG.SUBMISSION.MAX_ATTEMPTS}`,
+      color: state.attemptsLeft <= 1 ? CONFIG.COLORS.red : CONFIG.COLORS.text,
+      x: 712,
+      w: 92,
+    },
+  ];
+
+  for (const m of metrics) {
+    traceRoundedRect(m.x, 11, m.w, 40, 6);
+    ctx.fillStyle = "rgba(11, 20, 34, 0.85)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(24, 48, 71, 0.9)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.font = `9px ${font}`;
+    ctx.fillText(m.label, m.x + m.w / 2, 23);
+
+    ctx.fillStyle = m.color;
+    ctx.font = `bold 13px ${font}`;
+    ctx.fillText(m.value, m.x + m.w / 2, 39);
+  }
+
+  // Clickable Restart button
+  const rBtn = getRestartButtonRect();
+  const isRestartHover =
+    input.mouseX >= rBtn.x &&
+    input.mouseX <= rBtn.x + rBtn.w &&
+    input.mouseY >= rBtn.y &&
+    input.mouseY <= rBtn.y + rBtn.h;
+
+  traceRoundedRect(rBtn.x, rBtn.y, rBtn.w, rBtn.h, 6);
+  ctx.fillStyle = isRestartHover
+    ? "rgba(0, 229, 255, 0.24)"
+    : "rgba(0, 229, 255, 0.12)";
+  ctx.fill();
+  ctx.strokeStyle = CONFIG.COLORS.cyan;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  ctx.fillStyle = CONFIG.COLORS.cyan;
+  ctx.font = `bold 11px ${font}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("RESTART", rBtn.x + rBtn.w / 2, rBtn.y + rBtn.h / 2 + 0.5);
+
+  ctx.restore();
+}
+
 function renderStateScreen() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -2839,6 +3023,7 @@ function render() {
   renderToast();
   renderPopups();
   renderStateScreen();
+  renderHud();
   renderDebugFps();
 }
 
