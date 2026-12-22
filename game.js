@@ -16,15 +16,32 @@ const CONFIG = {
   HEIGHT: 640,
   MAX_DT: 0.05,
   COLORS: {
-    bg: "#0b101b",
-    grid: "rgba(56, 189, 248, 0.06)",
-    border: "#1e2d45",
-    accent: "#38bdf8",
-    success: "#34d399",
-    danger: "#f87171",
-    warning: "#fbbf24",
-    text: "#e6edf3",
-    muted: "#7d8fa8",
+    bg: "#060b12",
+    bgDeep: "#03060a",
+    panel: "rgba(9, 17, 29, 0.86)",
+    grid: "rgba(0, 229, 255, 0.055)",
+    gridMajor: "rgba(0, 229, 255, 0.11)",
+    border: "#183047",
+    neonGreen: "#39ff88",
+    cyan: "#00e5ff",
+    amber: "#ffb020",
+    red: "#ff3b5c",
+    // Semantic aliases kept for state rendering
+    accent: "#00e5ff",
+    success: "#39ff88",
+    warning: "#ffb020",
+    danger: "#ff3b5c",
+    text: "#e6f1ff",
+    muted: "#6e86a0",
+    streamGreen: "rgba(57, 255, 136, 0.085)",
+    streamCyan: "rgba(0, 229, 255, 0.075)",
+  },
+  BG: {
+    GRID_STEP: 32,
+    MAJOR_EVERY: 4,
+    SCANLINE_GAP: 4,
+    STREAM_COL_WIDTH: 24,
+    STREAM_FONT_SIZE: 12,
   },
 };
 
@@ -36,6 +53,17 @@ const ctx = canvas.getContext("2d");
 
 canvas.width = CONFIG.WIDTH;
 canvas.height = CONFIG.HEIGHT;
+
+/* Offscreen canvases for pre-rendered static background layers */
+const bgBaseCanvas = document.createElement("canvas");
+bgBaseCanvas.width = CONFIG.WIDTH;
+bgBaseCanvas.height = CONFIG.HEIGHT;
+const bgBaseCtx = bgBaseCanvas.getContext("2d");
+
+const bgOverlayCanvas = document.createElement("canvas");
+bgOverlayCanvas.width = CONFIG.WIDTH;
+bgOverlayCanvas.height = CONFIG.HEIGHT;
+const bgOverlayCtx = bgOverlayCanvas.getContext("2d");
 
 /* ==========================================================================
    STATE
@@ -54,6 +82,7 @@ const state = {
   level: 1,
   score: 0,
   timer: 0,
+  streams: [],
 };
 
 function setGameState(nextState) {
@@ -144,6 +173,152 @@ function bindInput() {
 }
 
 /* ==========================================================================
+   CYBER LAB BACKGROUND
+   ========================================================================== */
+function randomGlyph() {
+  const chars = "0101010123456789ABCDEF";
+  return chars[Math.floor(Math.random() * chars.length)];
+}
+
+function initStreams() {
+  const colW = CONFIG.BG.STREAM_COL_WIDTH;
+  const cols = Math.floor(CONFIG.WIDTH / colW);
+  const streams = [];
+
+  for (let i = 0; i < cols; i++) {
+    // Keep columns sparse for a subtle, readable cyber-lab look
+    if (Math.random() < 0.42) {
+      continue;
+    }
+    const len = 8 + Math.floor(Math.random() * 14);
+    const glyphs = [];
+    for (let j = 0; j < len; j++) {
+      glyphs.push(randomGlyph());
+    }
+    streams.push({
+      x: i * colW + colW * 0.5,
+      y: Math.random() * (CONFIG.HEIGHT + 300) - 200,
+      speed: 14 + Math.random() * 26,
+      glyphs,
+      stepY: 16,
+      isGreen: Math.random() < 0.55,
+      alpha: 0.35 + Math.random() * 0.55,
+      mutateTimer: 0.08 + Math.random() * 0.25,
+    });
+  }
+
+  state.streams = streams;
+}
+
+function updateStreams(dt) {
+  const totalHeight = CONFIG.HEIGHT;
+  for (const s of state.streams) {
+    s.y += s.speed * dt;
+    s.mutateTimer -= dt;
+    if (s.mutateTimer <= 0) {
+      const idx = Math.floor(Math.random() * s.glyphs.length);
+      s.glyphs[idx] = randomGlyph();
+      s.mutateTimer = 0.08 + Math.random() * 0.28;
+    }
+    if (s.y - s.glyphs.length * s.stepY > totalHeight) {
+      s.y = -Math.random() * 120 - 16;
+      s.speed = 14 + Math.random() * 26;
+    }
+  }
+}
+
+function buildStaticBackground() {
+  const W = CONFIG.WIDTH;
+  const H = CONFIG.HEIGHT;
+
+  // 1) Base radial gradient + subtle/major grid on bgBaseCanvas
+  const baseGrad = bgBaseCtx.createRadialGradient(
+    W * 0.5,
+    H * 0.48,
+    40,
+    W * 0.5,
+    H * 0.5,
+    W * 0.68
+  );
+  baseGrad.addColorStop(0, "#0b1624");
+  baseGrad.addColorStop(0.65, CONFIG.COLORS.bg);
+  baseGrad.addColorStop(1, CONFIG.COLORS.bgDeep);
+  bgBaseCtx.fillStyle = baseGrad;
+  bgBaseCtx.fillRect(0, 0, W, H);
+
+  const step = CONFIG.BG.GRID_STEP;
+  const major = step * CONFIG.BG.MAJOR_EVERY;
+
+  bgBaseCtx.strokeStyle = CONFIG.COLORS.grid;
+  bgBaseCtx.lineWidth = 1;
+  bgBaseCtx.beginPath();
+  for (let x = step; x < W; x += step) {
+    if (x % major === 0) continue;
+    bgBaseCtx.moveTo(x + 0.5, 0);
+    bgBaseCtx.lineTo(x + 0.5, H);
+  }
+  for (let y = step; y < H; y += step) {
+    if (y % major === 0) continue;
+    bgBaseCtx.moveTo(0, y + 0.5);
+    bgBaseCtx.lineTo(W, y + 0.5);
+  }
+  bgBaseCtx.stroke();
+
+  bgBaseCtx.strokeStyle = CONFIG.COLORS.gridMajor;
+  bgBaseCtx.beginPath();
+  for (let x = major; x < W; x += major) {
+    bgBaseCtx.moveTo(x + 0.5, 0);
+    bgBaseCtx.lineTo(x + 0.5, H);
+  }
+  for (let y = major; y < H; y += major) {
+    bgBaseCtx.moveTo(0, y + 0.5);
+    bgBaseCtx.lineTo(W, y + 0.5);
+  }
+  bgBaseCtx.stroke();
+
+  // Subtle corner lab framing brackets
+  bgBaseCtx.strokeStyle = "rgba(0, 229, 255, 0.22)";
+  bgBaseCtx.lineWidth = 2;
+  const pad = 14;
+  const arm = 18;
+  bgBaseCtx.beginPath();
+  bgBaseCtx.moveTo(pad, pad + arm);
+  bgBaseCtx.lineTo(pad, pad);
+  bgBaseCtx.lineTo(pad + arm, pad);
+  bgBaseCtx.moveTo(W - pad - arm, pad);
+  bgBaseCtx.lineTo(W - pad, pad);
+  bgBaseCtx.lineTo(W - pad, pad + arm);
+  bgBaseCtx.moveTo(pad, H - pad - arm);
+  bgBaseCtx.lineTo(pad, H - pad);
+  bgBaseCtx.lineTo(pad + arm, H - pad);
+  bgBaseCtx.moveTo(W - pad - arm, H - pad);
+  bgBaseCtx.lineTo(W - pad, H - pad);
+  bgBaseCtx.lineTo(W - pad, H - pad - arm);
+  bgBaseCtx.stroke();
+
+  // 2) Scanlines + vignette pre-rendered on bgOverlayCanvas
+  bgOverlayCtx.clearRect(0, 0, W, H);
+  bgOverlayCtx.fillStyle = "rgba(0, 0, 0, 0.16)";
+  for (let y = 0; y < H; y += CONFIG.BG.SCANLINE_GAP) {
+    bgOverlayCtx.fillRect(0, y, W, 1);
+  }
+
+  const vig = bgOverlayCtx.createRadialGradient(
+    W * 0.5,
+    H * 0.5,
+    H * 0.34,
+    W * 0.5,
+    H * 0.5,
+    W * 0.66
+  );
+  vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vig.addColorStop(0.75, "rgba(2, 5, 10, 0.35)");
+  vig.addColorStop(1, "rgba(0, 0, 0, 0.78)");
+  bgOverlayCtx.fillStyle = vig;
+  bgOverlayCtx.fillRect(0, 0, W, H);
+}
+
+/* ==========================================================================
    UPDATE
    ========================================================================== */
 function updateFps(rawDt) {
@@ -159,6 +334,10 @@ function updateFps(rawDt) {
 function update(dt) {
   state.elapsed += dt;
   state.stateElapsed += dt;
+
+  if (state.gameState !== GAME_STATE.PAUSED) {
+    updateStreams(dt);
+  }
 
   switch (state.gameState) {
     case GAME_STATE.MENU:
@@ -178,23 +357,33 @@ function update(dt) {
 /* ==========================================================================
    RENDER
    ========================================================================== */
-function renderBackground() {
-  ctx.fillStyle = CONFIG.COLORS.bg;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+function renderStreams() {
+  ctx.save();
+  ctx.font = `${CONFIG.BG.STREAM_FONT_SIZE}px ui-monospace, Consolas, monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
 
-  ctx.strokeStyle = CONFIG.COLORS.grid;
-  ctx.lineWidth = 1;
-  const step = 32;
-  ctx.beginPath();
-  for (let x = step; x < CONFIG.WIDTH; x += step) {
-    ctx.moveTo(x + 0.5, 0);
-    ctx.lineTo(x + 0.5, CONFIG.HEIGHT);
+  for (const s of state.streams) {
+    const baseColor = s.isGreen ? "57, 255, 136" : "0, 229, 255";
+    const len = s.glyphs.length;
+    for (let i = 0; i < len; i++) {
+      const gy = s.y - i * s.stepY;
+      if (gy < -16 || gy > CONFIG.HEIGHT + 16) continue;
+      const fade = (1 - i / len) * s.alpha;
+      const isHead = i === 0;
+      ctx.fillStyle = isHead
+        ? `rgba(${baseColor}, ${(fade * 0.24).toFixed(3)})`
+        : `rgba(${baseColor}, ${(fade * 0.11).toFixed(3)})`;
+      ctx.fillText(s.glyphs[i], s.x, gy);
+    }
   }
-  for (let y = step; y < CONFIG.HEIGHT; y += step) {
-    ctx.moveTo(0, y + 0.5);
-    ctx.lineTo(CONFIG.WIDTH, y + 0.5);
-  }
-  ctx.stroke();
+  ctx.restore();
+}
+
+function renderBackground() {
+  ctx.drawImage(bgBaseCanvas, 0, 0);
+  renderStreams();
+  ctx.drawImage(bgOverlayCanvas, 0, 0);
 }
 
 function renderStateScreen() {
@@ -286,6 +475,8 @@ function loop(timestamp) {
 }
 
 function init() {
+  buildStaticBackground();
+  initStreams();
   bindInput();
   requestAnimationFrame(loop);
 }
