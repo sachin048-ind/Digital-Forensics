@@ -232,6 +232,17 @@ const CONFIG = {
       { type: "sawtooth", from: 233, to: 110, at: 0.52, dur: 0.7, gain: 0.35 },
     ],
   },
+  FX: {
+    FADE_DURATION: 0.25, // cross-fade between states
+    INTRO_DURATION: 0.45, // panel slide-in
+    TOAST_EASE: 0.18,
+    WIN_BEAM_SPEED: 0.65, // share of the path per second; end card waits for it
+    CURSOR_HZ: 1.6,
+    SHAKE_HIT: { magnitude: 9, duration: 0.45 },
+    SHAKE_WRONG: { magnitude: 4, duration: 0.25 },
+    GLITCH_SLICES: 6,
+    GLITCH_OFFSET: 28,
+  },
   COLLISION: {
     STUN_DURATION: 1.5,
     INVULN_DURATION: 2.5,
@@ -549,6 +560,18 @@ bgOverlayCanvas.width = CONFIG.WIDTH;
 bgOverlayCanvas.height = CONFIG.HEIGHT;
 const bgOverlayCtx = bgOverlayCanvas.getContext("2d");
 
+/* Holds the last frame of the previous state while the next one fades in */
+const fadeCanvas = document.createElement("canvas");
+fadeCanvas.width = CONFIG.WIDTH;
+fadeCanvas.height = CONFIG.HEIGHT;
+const fadeCtx = fadeCanvas.getContext("2d");
+
+/* One copy of the frame per glitch frame, so slices don't each snapshot the live canvas */
+const glitchCanvas = document.createElement("canvas");
+glitchCanvas.width = CONFIG.WIDTH;
+glitchCanvas.height = CONFIG.HEIGHT;
+const glitchCtx = glitchCanvas.getContext("2d");
+
 /* ==========================================================================
    AUDIO (procedural Web Audio, no asset files)
    ========================================================================== */
@@ -647,6 +670,12 @@ const state = {
   wrongStepIndex: -1, // 0-based index of first wrong step, -1 if none
   wrongFeedback: "",
   loseReason: "",
+  introTime: 0, // PLAYING seconds since level load, drives panel slide-in
+  fadeStartedAt: -Infinity,
+  toastStartedAt: 0,
+  shakeUntil: 0,
+  shakeDuration: 0,
+  shakeMagnitude: 0,
   winAnimProgress: 0, // 0..1 wave traveling along the correct path on WIN
   nearbyEvidenceId: null,
   pickupAnims: [],
@@ -738,6 +767,7 @@ function getRestartButtonRect() {
 }
 
 function restartLevel(levelId = state.level) {
+  startFade(); // PLAYING -> PLAYING is not a state change, so fade explicitly
   loadLevel(levelId);
   setGameState(GAME_STATE.PLAYING);
   showToast(`LEVEL ${state.level} RESTARTED`, CONFIG.COLORS.cyan, 1.2);
@@ -795,6 +825,10 @@ function loadLevel(levelId = 1) {
   state.timer = levelCfg.timeLimit ? levelCfg.timeLimit : 0;
   state.stateElapsed = 0;
   state.loseReason = "";
+  state.introTime = 0;
+  state.shakeUntil = 0;
+  state.shakeDuration = 0;
+  state.shakeMagnitude = 0;
   state.toastText = "";
   state.toastUntil = 0;
   // Drop held input so the click/key that triggered the load can't steer the drone
@@ -1066,6 +1100,7 @@ function submitPath() {
   }
 
   playSound("wrong");
+  startShake(CONFIG.FX.SHAKE_WRONG);
 
   showToast(
     `${state.wrongFeedback}  |  -${penalty} PTS, +${CONFIG.SUBMISSION.WRONG_TIME_PENALTY}s`,
@@ -1327,6 +1362,7 @@ function updateAnalysis(dt) {
 
 function showToast(text, color = CONFIG.COLORS.amber, duration = 1.6) {
   state.toastText = text;
+  state.toastStartedAt = state.elapsed;
   state.toastColor = color;
   state.toastUntil = state.elapsed + duration;
 }
@@ -1420,6 +1456,41 @@ function collectEvidence(item) {
   return true;
 }
 
+/* Snapshot the frame on screen so render() can fade it out over the new one */
+function startFade() {
+  fadeCtx.drawImage(canvas, 0, 0);
+  state.fadeStartedAt = state.elapsed;
+}
+
+function startShake({ magnitude, duration }) {
+  state.shakeMagnitude = magnitude;
+  state.shakeDuration = duration;
+  state.shakeUntil = state.elapsed + duration;
+}
+
+function clamp01(t) {
+  return Math.min(Math.max(t, 0), 1);
+}
+
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - clamp01(t), 3);
+}
+
+/* LOSE shows its card at once; WIN waits for the path beam to finish */
+function isEndCardVisible() {
+  if (state.gameState === GAME_STATE.LOSE) return true;
+  return state.gameState === GAME_STATE.WIN && state.winAnimProgress >= 1;
+}
+
+function getEndCardEase() {
+  const delay = state.gameState === GAME_STATE.WIN ? 1 / CONFIG.FX.WIN_BEAM_SPEED : 0;
+  return easeOutCubic((state.stateElapsed - delay) / CONFIG.FX.INTRO_DURATION);
+}
+
+function revealEndCard() {
+  state.winAnimProgress = 1;
+}
+
 function setGameState(nextState) {
   if (!Object.values(GAME_STATE).includes(nextState)) {
     console.warn(`Invalid gameState: ${nextState}`);
@@ -1428,6 +1499,7 @@ function setGameState(nextState) {
   if (state.gameState === nextState) {
     return false;
   }
+  startFade();
   state.prevState = state.gameState;
   state.gameState = nextState;
   state.stateElapsed = 0;
@@ -1561,6 +1633,10 @@ function handleMouseDown(e) {
       restartLevel(state.level);
       return;
     }
+  }
+  if (state.gameState === GAME_STATE.WIN && !isEndCardVisible()) {
+    revealEndCard();
+    return;
   }
   const endButton = getEndButtons().find((btn) => isPointInRect(p.x, p.y, btn));
   if (endButton) {
@@ -2023,6 +2099,7 @@ function checkBlockerCollisions() {
         CONFIG.COLLISION.STUN_DURATION +
         CONFIG.COLLISION.INVULN_DURATION;
       state.glitchUntil = state.elapsed + CONFIG.COLLISION.GLITCH_DURATION;
+      startShake(CONFIG.FX.SHAKE_HIT);
 
       // Cancel mouse target & apply slight knockback
       player.targetX = null;
@@ -2148,6 +2225,7 @@ function update(dt) {
       } else {
         state.timer += dt;
       }
+      state.introTime += dt;
       updatePlayer(dt);
       updateBlockers(dt);
       updateCorruption(dt);
@@ -2163,7 +2241,7 @@ function update(dt) {
     case GAME_STATE.PAUSED:
       break;
     case GAME_STATE.WIN:
-      state.winAnimProgress = Math.min(state.winAnimProgress + dt * 0.65, 1);
+      state.winAnimProgress = Math.min(state.winAnimProgress + dt * CONFIG.FX.WIN_BEAM_SPEED, 1);
       break;
     case GAME_STATE.LOSE:
       break;
@@ -2480,45 +2558,40 @@ function renderPathToolbar() {
 
 function renderWinPathAnim() {
   if (state.gameState !== GAME_STATE.WIN) return;
-  const levelCfg = getLevelConfig(state.level);
-  const path = levelCfg.intrusionPath;
-  if (path.length < 2) return;
-
-  const segCount = path.length - 1;
-  const scaled = state.winAnimProgress * segCount;
+  const path = getLevelConfig(state.level).intrusionPath;
+  const points = path.map((id) => getNodeCenter(getNodeById(id)));
+  const reached = state.winAnimProgress * (path.length - 1);
+  const breathe = 0.85 + 0.15 * Math.sin(state.elapsed * 4);
 
   ctx.save();
-  for (let i = 0; i < segCount; i++) {
-    const segT = Math.min(Math.max(scaled - i, 0), 1);
-    if (segT <= 0) continue;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  let head = points[0];
+  for (let i = 1; i < points.length; i++) {
+    const t = clamp01(reached - (i - 1));
+    if (t <= 0) break;
+    const a = points[i - 1];
+    const b = points[i];
+    head = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    ctx.lineTo(head.x, head.y);
+  }
 
-    const aNode = getNodeById(path[i]);
-    const bNode = getNodeById(path[i + 1]);
-    if (!aNode || !bNode) continue;
-
-    const a = getNodeCenter(aNode);
-    const b = getNodeCenter(bNode);
-    const cx = a.x + (b.x - a.x) * segT;
-    const cy = a.y + (b.y - a.y) * segT;
-
-    ctx.save();
-    ctx.shadowColor = CONFIG.COLORS.neonGreen;
-    ctx.shadowBlur = 18;
-    ctx.strokeStyle = CONFIG.COLORS.neonGreen;
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(cx, cy);
+  // Layered translucent strokes give a glow without costly shadowBlur
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = CONFIG.COLORS.neonGreen;
+  for (const [width, alpha] of [[20, 0.12], [11, 0.25], [4, 1]]) {
+    ctx.lineWidth = width;
+    ctx.globalAlpha = alpha * breathe;
     ctx.stroke();
+  }
 
-    // Leading bright pulse orb
-    if (segT < 1) {
-      ctx.fillStyle = "#ffffff";
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
+  if (state.winAnimProgress < 1) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, 6.5, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -3238,7 +3311,14 @@ function renderPickupAnims() {
 /* ==========================================================================
    ANALYSIS CONSOLE PANEL
    ========================================================================== */
-function drawWrappedText(text, x, y, maxWidth, lineHeight) {
+function drawTypingCursor(end) {
+  if (Math.floor(state.elapsed * CONFIG.FX.CURSOR_HZ * 2) % 2 !== 0) return;
+  ctx.fillStyle = CONFIG.COLORS.neonGreen;
+  ctx.fillRect(end.x + 2, end.y, 7, 12);
+}
+
+/* Returns the y below the text; `end` (optional) receives where a cursor belongs */
+function drawWrappedText(text, x, y, maxWidth, lineHeight, end = {}) {
   const paragraphs = text.split("\n");
   let curY = y;
 
@@ -3257,12 +3337,38 @@ function drawWrappedText(text, x, y, maxWidth, lineHeight) {
     }
     if (line) {
       ctx.fillText(line, x, curY);
+      end.x = x + ctx.measureText(line).width;
+      end.y = curY;
       curY += lineHeight;
     } else {
+      end.x = x;
+      end.y = curY;
       curY += lineHeight * 0.5;
     }
   }
   return curY;
+}
+
+/* Ring that expands off each node as the win beam arrives */
+function renderWinNodePulses() {
+  if (state.gameState !== GAME_STATE.WIN) return;
+  const path = getLevelConfig(state.level).intrusionPath;
+  // Runs past the last node so its ring can finish too
+  const reached = (state.stateElapsed * CONFIG.FX.WIN_BEAM_SPEED) * (path.length - 1);
+
+  ctx.save();
+  ctx.strokeStyle = CONFIG.COLORS.neonGreen;
+  ctx.lineWidth = 3;
+  path.forEach((id, i) => {
+    const t = reached - i;
+    if (t < 0 || t >= 1) return;
+    const node = getNodeById(id);
+    const grow = 4 + 16 * easeOutCubic(t);
+    ctx.globalAlpha = 1 - t;
+    traceRoundedRect(node.x - grow, node.y - grow, node.w + grow * 2, node.h + grow * 2, 14);
+    ctx.stroke();
+  });
+  ctx.restore();
 }
 
 function renderConsolePanel(alpha = 1) {
@@ -3380,10 +3486,11 @@ function renderConsolePanel(alpha = 1) {
 
     // Typing-effect text
     const typed = state.analysis.text.slice(0, state.analysis.typedChars);
-    const cursor = Math.floor(state.elapsed * 6) % 2 === 0 ? "_" : "";
     ctx.fillStyle = CONFIG.COLORS.text;
     ctx.font = "12px ui-monospace, Consolas, monospace";
-    drawWrappedText(typed + cursor, contentX, curY, contentW, 18);
+    const end = { x: contentX, y: curY };
+    drawWrappedText(typed, contentX, curY, contentW, 18, end);
+    drawTypingCursor(end);
   } else if (item.analyzed) {
     const clue = getClueForEvidence(item.id);
     const badgeColor = item.isReal ? CONFIG.COLORS.red : CONFIG.COLORS.muted;
@@ -3440,7 +3547,9 @@ function renderConsolePanel(alpha = 1) {
 
       ctx.fillStyle = clue.isReal ? CONFIG.COLORS.text : CONFIG.COLORS.muted;
       ctx.font = "12px ui-monospace, Consolas, monospace";
-      drawWrappedText(clue.message, contentX, curY, contentW, 18);
+      const end = { x: contentX, y: curY };
+      drawWrappedText(clue.message, contentX, curY, contentW, 18, end);
+      drawTypingCursor(end);
     } else {
       ctx.fillStyle = item.isReal ? CONFIG.COLORS.text : CONFIG.COLORS.muted;
       ctx.font = "12px ui-monospace, Consolas, monospace";
@@ -3643,7 +3752,10 @@ function renderToast() {
   const boxW = ctx.measureText(state.toastText).width + padX * 2;
   const boxH = 26;
   const x = (CONFIG.WIDTH - boxW) / 2;
-  const y = CONFIG.HEIGHT - CONFIG.INVENTORY.BAR_HEIGHT - 36;
+  const enter = easeOutCubic((state.elapsed - state.toastStartedAt) / CONFIG.FX.TOAST_EASE);
+  const exit = clamp01((state.toastUntil - state.elapsed) / CONFIG.FX.TOAST_EASE);
+  const y = CONFIG.HEIGHT - CONFIG.INVENTORY.BAR_HEIGHT - 36 + (1 - enter) * 12;
+  ctx.globalAlpha = Math.min(enter, exit);
 
   ctx.fillStyle = "rgba(6, 11, 18, 0.9)";
   traceRoundedRect(x, y, boxW, boxH, 6);
@@ -3821,6 +3933,8 @@ function renderEndScreen() {
 
   ctx.save();
   ctx.textBaseline = "middle";
+  // Visual slide only: click rects stay at their final position
+  ctx.translate(0, (1 - getEndCardEase()) * 40);
 
   traceRoundedRect(card.x, card.y, card.w, card.h, 10);
   ctx.fillStyle = "rgba(6, 12, 21, 0.96)";
@@ -3923,10 +4037,15 @@ function renderStateScreen() {
     return;
   }
 
-  ctx.fillStyle = "rgba(3, 6, 10, 0.68)";
+  const isEndState =
+    state.gameState === GAME_STATE.WIN || state.gameState === GAME_STATE.LOSE;
+  if (isEndState && !isEndCardVisible()) return;
+
+  const dim = isEndState ? 0.68 * getEndCardEase() : 0.68;
+  ctx.fillStyle = `rgba(3, 6, 10, ${dim.toFixed(3)})`;
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
-  if (state.gameState === GAME_STATE.WIN || state.gameState === GAME_STATE.LOSE) {
+  if (isEndState) {
     renderEndScreen();
     return;
   }
@@ -4044,6 +4163,14 @@ function renderScreenGlitch() {
   const remaining = (state.glitchUntil - state.elapsed) / CONFIG.COLLISION.GLITCH_DURATION;
 
   ctx.save();
+  // Displace horizontal strips of the finished frame
+  glitchCtx.drawImage(canvas, 0, 0);
+  for (let i = 0; i < CONFIG.FX.GLITCH_SLICES; i++) {
+    const sh = 6 + Math.random() * 22;
+    const sy = Math.random() * (CONFIG.HEIGHT - sh);
+    const dx = (Math.random() - 0.5) * 2 * CONFIG.FX.GLITCH_OFFSET * remaining;
+    ctx.drawImage(glitchCanvas, 0, sy, CONFIG.WIDTH, sh, dx, sy, CONFIG.WIDTH, sh);
+  }
   // Subtle red flash tint
   ctx.fillStyle = `rgba(255, 59, 92, ${(remaining * 0.22).toFixed(3)})`;
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
@@ -4090,24 +4217,56 @@ function renderDebugFps() {
   ctx.restore();
 }
 
+/* Shakes the map layers only, so the HUD and buttons stay put */
+function applyShake() {
+  const remaining = (state.shakeUntil - state.elapsed) / state.shakeDuration;
+  if (!(remaining > 0)) return;
+  const amp = state.shakeMagnitude * remaining * remaining;
+  ctx.translate((Math.random() - 0.5) * 2 * amp, (Math.random() - 0.5) * 2 * amp);
+}
+
+function renderSidePanels(alpha) {
+  const hidden = 1 - easeOutCubic(state.introTime / CONFIG.FX.INTRO_DURATION);
+  ctx.save();
+  ctx.translate(hidden * (CONFIG.WIDTH - CONFIG.CONSOLE.X), 0);
+  renderConsolePanel(alpha);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(0, hidden * CONFIG.INVENTORY.BAR_HEIGHT);
+  renderInventoryBar();
+  ctx.restore();
+}
+
+function renderStateFade() {
+  const t = (state.elapsed - state.fadeStartedAt) / CONFIG.FX.FADE_DURATION;
+  if (t >= 1) return;
+  ctx.save();
+  ctx.globalAlpha = 1 - easeOutCubic(t);
+  ctx.drawImage(fadeCanvas, 0, 0);
+  ctx.restore();
+}
+
 function render() {
   const mapAlpha = state.gameState === GAME_STATE.MENU ? 0.55 : 1;
   renderBackground();
+  ctx.save();
+  applyShake();
   renderLinks(mapAlpha);
   renderClueArrows(mapAlpha);
   renderPlayerPathArrows(mapAlpha);
   renderWinPathAnim();
   renderNodes(mapAlpha);
+  renderWinNodePulses();
   renderEvidence(mapAlpha);
   renderShields(mapAlpha);
   renderBlockers(mapAlpha);
   renderPlayer(mapAlpha);
   renderCollectPrompt();
   renderPickupAnims();
+  ctx.restore();
   if (state.gameState !== GAME_STATE.MENU) {
     renderPathToolbar();
-    renderConsolePanel(mapAlpha);
-    renderInventoryBar();
+    renderSidePanels(mapAlpha);
   }
   renderToast();
   renderTrainingHint();
@@ -4117,6 +4276,7 @@ function render() {
   renderMuteButton();
   renderCorruptionHudIndicator();
   renderScreenGlitch();
+  renderStateFade();
   renderDebugFps();
 }
 
