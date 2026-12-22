@@ -183,6 +183,22 @@ const CONFIG = {
     ACCURACY_FIRST_TRY: 300,
     ACCURACY_PER_ATTEMPT_LEFT: 100,
   },
+  // Highest matching score wins; a lost case always gets LOSE_RANK
+  RANKS: [
+    { rank: "S", minScore: 1800, color: "#ffb020" },
+    { rank: "A", minScore: 1400, color: "#39ff88" },
+    { rank: "B", minScore: 1000, color: "#00e5ff" },
+    { rank: "C", minScore: 0, color: "#e6f1ff" },
+  ],
+  LOSE_RANK: { rank: "F", color: "#ff3b5c" },
+  END_SCREEN: {
+    CARD_W: 460,
+    BASE_H: 270,
+    ROW_H: 20,
+    BTN_W: 124,
+    BTN_H: 34,
+    BTN_GAP: 10,
+  },
   COLLISION: {
     STUN_DURATION: 1.5,
     INVULN_DURATION: 2.5,
@@ -536,6 +552,7 @@ const state = {
   attemptsLeft: 3,
   wrongStepIndex: -1, // 0-based index of first wrong step, -1 if none
   wrongFeedback: "",
+  loseReason: "",
   winAnimProgress: 0, // 0..1 wave traveling along the correct path on WIN
   nearbyEvidenceId: null,
   pickupAnims: [],
@@ -682,12 +699,116 @@ function loadLevel(levelId = 1) {
   const levelCfg = getLevelConfig(levelId);
   state.level = levelCfg.id;
   state.timer = levelCfg.timeLimit ? levelCfg.timeLimit : 0;
+  state.stateElapsed = 0;
+  state.loseReason = "";
+  state.toastText = "";
+  state.toastUntil = 0;
+  // Drop held input so the click/key that triggered the load can't steer the drone
+  input.keys.clear();
+  input.mouseDown = false;
   initNodes(levelCfg.id);
   initLinks(levelCfg.id);
   initEvidence(levelCfg.id);
   initBlockers(levelCfg.id);
   initShields(levelCfg.id);
   resetPlayer(levelCfg.id);
+}
+
+function hasNextLevel() {
+  return LEVELS.some((lvl) => lvl.id === state.level + 1);
+}
+
+function goToNextLevel() {
+  if (!hasNextLevel()) return;
+  loadLevel(state.level + 1);
+  setGameState(GAME_STATE.PLAYING);
+}
+
+function goToMenu() {
+  loadLevel(LEVELS[0].id);
+  setGameState(GAME_STATE.MENU);
+}
+
+function loseLevel(reason) {
+  state.loseReason = reason;
+  showToast(reason, CONFIG.COLORS.red, 1.8);
+  setGameState(GAME_STATE.LOSE);
+}
+
+/* Seconds spent on the level, for both count-up and countdown timers */
+function getElapsedLevelTime() {
+  const { timeLimit } = getLevelConfig(state.level);
+  return timeLimit ? timeLimit - state.timer : state.timer;
+}
+
+function getEndStats() {
+  const won = state.gameState === GAME_STATE.WIN;
+  const wrongSubmissions = getMaxAttempts() - state.attemptsLeft;
+  return {
+    won,
+    time: getElapsedLevelTime(),
+    score: state.score,
+    // Share of submitted paths that were correct
+    accuracy: won ? Math.round(100 / (wrongSubmissions + 1)) : 0,
+    analyzed: evidence.filter((e) => e.analyzed).length,
+    totalEvidence: evidence.length,
+    rank: won
+      ? CONFIG.RANKS.find((r) => state.score >= r.minScore)
+      : CONFIG.LOSE_RANK,
+  };
+}
+
+function getEndBreakdownRows() {
+  const b = state.scoreBreakdown;
+  const C = CONFIG.COLORS;
+  const bonusRows = [
+    ["Path Match Bonus", `+${b.winBonus}`, C.cyan],
+    ["Speed Bonus", `+${b.speedBonus}`, C.cyan],
+    ["Accuracy Bonus", `+${b.accuracyBonus}`, C.cyan],
+  ];
+  return [
+    ["Evidence Collected", `+${b.collect}`, C.text],
+    ["Real Analysis + Combo", `+${b.analyze}`, C.neonGreen],
+    ...(state.gameState === GAME_STATE.WIN ? bonusRows : []),
+    ["Decoy Penalties", `-${b.decoyPenalty}`, b.decoyPenalty > 0 ? C.red : C.muted],
+    ["Wrong Paths + Wiper Hits", `-${b.wrongPenalty}`, b.wrongPenalty > 0 ? C.red : C.muted],
+  ];
+}
+
+function getEndCardRect() {
+  const { CARD_W, BASE_H, ROW_H } = CONFIG.END_SCREEN;
+  const h = BASE_H + getEndBreakdownRows().length * ROW_H;
+  return { x: (CONFIG.WIDTH - CARD_W) / 2, y: (CONFIG.HEIGHT - h) / 2, w: CARD_W, h };
+}
+
+/* Buttons for the current end screen: shared by rendering, clicks, and hotkeys */
+function getEndButtons() {
+  const won = state.gameState === GAME_STATE.WIN;
+  if (!won && state.gameState !== GAME_STATE.LOSE) return [];
+
+  const defs = [
+    { label: "RESTART", key: "R", code: "KeyR", color: CONFIG.COLORS.cyan, action: () => restartLevel() },
+  ];
+  if (won && hasNextLevel()) {
+    defs.push({ label: "NEXT LEVEL", key: "N", code: "KeyN", color: CONFIG.COLORS.neonGreen, action: goToNextLevel });
+  }
+  defs.push({ label: "MENU", key: "M", code: "KeyM", color: CONFIG.COLORS.amber, action: goToMenu });
+
+  const { BTN_W, BTN_H, BTN_GAP } = CONFIG.END_SCREEN;
+  const card = getEndCardRect();
+  const totalW = defs.length * BTN_W + (defs.length - 1) * BTN_GAP;
+  const startX = card.x + (card.w - totalW) / 2;
+  return defs.map((def, i) => ({
+    ...def,
+    x: startX + i * (BTN_W + BTN_GAP),
+    y: card.y + card.h - BTN_H - 18,
+    w: BTN_W,
+    h: BTN_H,
+  }));
+}
+
+function isPointInRect(px, py, r) {
+  return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 }
 
 function tryAddNodeToPath(nodeId) {
@@ -797,7 +918,7 @@ function submitPath() {
     // Exact match -> calculate bonuses & WIN with success animation along the path!
     const speedBonus = Math.max(
       0,
-      Math.round((CONFIG.SCORING.SPEED_PAR_SECONDS - state.timer) * CONFIG.SCORING.SPEED_PER_SEC)
+      Math.round((CONFIG.SCORING.SPEED_PAR_SECONDS - getElapsedLevelTime()) * CONFIG.SCORING.SPEED_PER_SEC)
     );
     const accuracyBonus =
       state.attemptsLeft === getMaxAttempts()
@@ -844,8 +965,7 @@ function submitPath() {
   }
 
   if (state.attemptsLeft <= 0) {
-    showToast("NO ATTEMPTS LEFT", CONFIG.COLORS.red, 1.8);
-    setGameState(GAME_STATE.LOSE);
+    loseLevel("NO ATTEMPTS LEFT");
     return false;
   }
 
@@ -1240,6 +1360,15 @@ function handleKeyDown(e) {
     return;
   }
 
+  // End-screen hotkeys (ignore browser shortcuts such as Ctrl+R)
+  if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const endButton = getEndButtons().find((btn) => btn.code === e.code);
+    if (endButton) {
+      endButton.action();
+      return;
+    }
+  }
+
   if (!e.repeat) {
     if (e.code === "Enter") {
       if (state.gameState === GAME_STATE.MENU) {
@@ -1320,16 +1449,10 @@ function handleMouseDown(e) {
       return;
     }
   }
-  if (state.gameState === GAME_STATE.WIN && LEVELS.some((lvl) => lvl.id === state.level + 1)) {
-    const btnW = 176;
-    const btnH = 34;
-    const btnX = CONFIG.WIDTH / 2 - btnW / 2;
-    const btnY = CONFIG.HEIGHT / 2 + 150 + 16;
-    if (p.x >= btnX && p.x <= btnX + btnW && p.y >= btnY && p.y <= btnY + btnH) {
-      loadLevel(state.level + 1);
-      setGameState(GAME_STATE.PLAYING);
-      return;
-    }
+  const endButton = getEndButtons().find((btn) => isPointInRect(p.x, p.y, btn));
+  if (endButton) {
+    endButton.action();
+    return;
   }
   if (state.gameState === GAME_STATE.PLAYING) {
     // Clicking the Submit Path button
@@ -1902,8 +2025,7 @@ function update(dt) {
       if (levelCfg.timeLimit) {
         state.timer = Math.max(0, state.timer - dt);
         if (state.timer <= 0) {
-          showToast("TIME EXPIRED", CONFIG.COLORS.red, 1.8);
-          setGameState(GAME_STATE.LOSE);
+          loseLevel("TIME EXPIRED");
           break;
         }
       } else {
@@ -3571,6 +3693,108 @@ function renderHud() {
   ctx.restore();
 }
 
+function renderEndScreen() {
+  const stats = getEndStats();
+  const card = getEndCardRect();
+  const font = CONFIG.HUD.FONT;
+  const themeColor = stats.won ? CONFIG.COLORS.neonGreen : CONFIG.COLORS.red;
+  const left = card.x + 34;
+  const right = card.x + card.w - 34;
+  const cx = card.x + card.w / 2;
+
+  ctx.save();
+  ctx.textBaseline = "middle";
+
+  traceRoundedRect(card.x, card.y, card.w, card.h, 10);
+  ctx.fillStyle = "rgba(6, 12, 21, 0.96)";
+  ctx.fill();
+  ctx.strokeStyle = themeColor;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = themeColor;
+  ctx.font = `bold 24px ${font}`;
+  ctx.fillText(stats.won ? "CASE SOLVED" : "CASE FAILED", cx, card.y + 34);
+  ctx.fillStyle = CONFIG.COLORS.muted;
+  ctx.font = `12px ${font}`;
+  ctx.fillText(stats.won ? "INTRUSION PATH CONFIRMED" : state.loseReason, cx, card.y + 60);
+
+  // Headline stats
+  const statRows = [
+    ["TIME", formatTimer(stats.time)],
+    ["SCORE", `${stats.score}`],
+    ["ACCURACY", `${stats.accuracy}%`],
+    ["EVIDENCE ANALYZED", `${stats.analyzed}/${stats.totalEvidence}`],
+  ];
+  statRows.forEach(([label, value], i) => {
+    const y = card.y + 96 + i * 24;
+    ctx.textAlign = "left";
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.font = `12px ${font}`;
+    ctx.fillText(label, left, y);
+    ctx.textAlign = "right";
+    ctx.fillStyle = CONFIG.COLORS.text;
+    ctx.font = `bold 14px ${font}`;
+    ctx.fillText(value, right - 130, y);
+  });
+
+  // Rank badge
+  const badge = { x: right - 96, y: card.y + 84, w: 96, h: 96 };
+  traceRoundedRect(badge.x, badge.y, badge.w, badge.h, 8);
+  ctx.fillStyle = "rgba(11, 20, 34, 0.85)";
+  ctx.fill();
+  ctx.strokeStyle = stats.rank.color;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.textAlign = "center";
+  ctx.fillStyle = CONFIG.COLORS.muted;
+  ctx.font = `10px ${font}`;
+  ctx.fillText("RANK", badge.x + badge.w / 2, badge.y + 16);
+  ctx.fillStyle = stats.rank.color;
+  ctx.font = `bold 52px ${font}`;
+  ctx.fillText(stats.rank.rank, badge.x + badge.w / 2, badge.y + 58);
+
+  ctx.strokeStyle = CONFIG.COLORS.border;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(left, card.y + 194.5);
+  ctx.lineTo(right, card.y + 194.5);
+  ctx.stroke();
+
+  // Score breakdown
+  ctx.font = `12px ${font}`;
+  getEndBreakdownRows().forEach(([label, value, color], i) => {
+    const y = card.y + 214 + i * CONFIG.END_SCREEN.ROW_H;
+    ctx.textAlign = "left";
+    ctx.fillStyle = CONFIG.COLORS.muted;
+    ctx.fillText(label, left, y);
+    ctx.textAlign = "right";
+    ctx.fillStyle = color;
+    ctx.fillText(value, right, y);
+  });
+
+  for (const btn of getEndButtons()) {
+    const hovered = isPointInRect(input.mouseX, input.mouseY, btn);
+    traceRoundedRect(btn.x, btn.y, btn.w, btn.h, 7);
+    ctx.fillStyle = "rgba(11, 20, 34, 0.95)";
+    ctx.fill();
+    ctx.globalAlpha = hovered ? 0.3 : 0.12;
+    ctx.fillStyle = btn.color;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = btn.color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = btn.color;
+    ctx.font = `bold 12px ${font}`;
+    ctx.fillText(`${btn.label} [${btn.key}]`, btn.x + btn.w / 2, btn.y + btn.h / 2 + 0.5);
+  }
+  ctx.restore();
+}
+
 function renderStateScreen() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -3585,99 +3809,8 @@ function renderStateScreen() {
   ctx.fillStyle = "rgba(3, 6, 10, 0.68)";
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
-  if (state.gameState === GAME_STATE.WIN) {
-    const cardW = 420;
-    const cardH = 300;
-    const cardX = cx - cardW / 2;
-    const cardY = cy - cardH / 2;
-
-    traceRoundedRect(cardX, cardY, cardW, cardH, 10);
-    ctx.fillStyle = "rgba(6, 12, 21, 0.94)";
-    ctx.fill();
-    ctx.strokeStyle = CONFIG.COLORS.neonGreen;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.fillStyle = CONFIG.COLORS.neonGreen;
-    ctx.font = "bold 24px ui-monospace, Consolas, monospace";
-    ctx.fillText("CASE SOLVED", cx, cardY + 34);
-
-    ctx.fillStyle = CONFIG.COLORS.muted;
-    ctx.font = "12px ui-monospace, Consolas, monospace";
-    ctx.fillText(
-      `Time: ${state.timer.toFixed(1)}s  |  Attempts Left: ${state.attemptsLeft}/${getMaxAttempts()}`,
-      cx,
-      cardY + 58
-    );
-
-    const b = state.scoreBreakdown;
-    const rows = [
-      ["Evidence Collected", `+${b.collect}`, CONFIG.COLORS.text],
-      ["Real Analysis + Combo", `+${b.analyze}`, CONFIG.COLORS.neonGreen],
-      ["Path Match Bonus", `+${b.winBonus}`, CONFIG.COLORS.cyan],
-      ["Speed Bonus", `+${b.speedBonus}`, CONFIG.COLORS.cyan],
-      ["Accuracy Bonus", `+${b.accuracyBonus}`, CONFIG.COLORS.cyan],
-      ["Decoy Penalties", `-${b.decoyPenalty}`, b.decoyPenalty > 0 ? CONFIG.COLORS.red : CONFIG.COLORS.muted],
-      ["Wrong Submissions", `-${b.wrongPenalty}`, b.wrongPenalty > 0 ? CONFIG.COLORS.red : CONFIG.COLORS.muted],
-    ];
-
-    let ry = cardY + 90;
-    ctx.font = "12px ui-monospace, Consolas, monospace";
-    for (const [label, val, col] of rows) {
-      ctx.textAlign = "left";
-      ctx.fillStyle = CONFIG.COLORS.muted;
-      ctx.fillText(label, cardX + 34, ry);
-      ctx.textAlign = "right";
-      ctx.fillStyle = col;
-      ctx.fillText(val, cardX + cardW - 34, ry);
-      ry += 22;
-    }
-
-    // Divider
-    ctx.strokeStyle = CONFIG.COLORS.border;
-    ctx.beginPath();
-    ctx.moveTo(cardX + 34, ry + 2);
-    ctx.lineTo(cardX + cardW - 34, ry + 2);
-    ctx.stroke();
-
-    ctx.textAlign = "left";
-    ctx.fillStyle = CONFIG.COLORS.text;
-    ctx.font = "bold 15px ui-monospace, Consolas, monospace";
-    ctx.fillText("FINAL SCORE", cardX + 34, ry + 26);
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = CONFIG.COLORS.neonGreen;
-    ctx.font = "bold 18px ui-monospace, Consolas, monospace";
-    ctx.fillText(`${state.score}`, cardX + cardW - 34, ry + 26);
-
-    // Optional Next Level button when another level exists
-    const hasNext = LEVELS.some((lvl) => lvl.id === state.level + 1);
-    if (hasNext) {
-      const btnW = 176;
-      const btnH = 34;
-      const btnX = cx - btnW / 2;
-      const btnY = cardY + cardH + 16;
-      const hovered =
-        input.mouseX >= btnX &&
-        input.mouseX <= btnX + btnW &&
-        input.mouseY >= btnY &&
-        input.mouseY <= btnY + btnH;
-
-      traceRoundedRect(btnX, btnY, btnW, btnH, 7);
-      ctx.fillStyle = hovered
-        ? "rgba(57, 255, 136, 0.28)"
-        : "rgba(57, 255, 136, 0.14)";
-      ctx.fill();
-      ctx.strokeStyle = CONFIG.COLORS.neonGreen;
-      ctx.lineWidth = 1.75;
-      ctx.stroke();
-
-      ctx.textAlign = "center";
-      ctx.fillStyle = CONFIG.COLORS.neonGreen;
-      ctx.font = "bold 13px ui-monospace, Consolas, monospace";
-      ctx.fillText(`NEXT: LEVEL ${state.level + 1} >`, cx, btnY + btnH / 2 + 0.5);
-    }
-
+  if (state.gameState === GAME_STATE.WIN || state.gameState === GAME_STATE.LOSE) {
+    renderEndScreen();
     return;
   }
 
@@ -3687,10 +3820,7 @@ function renderStateScreen() {
 
   const stateColorMap = {
     [GAME_STATE.MENU]: CONFIG.COLORS.accent,
-    [GAME_STATE.PLAYING]: CONFIG.COLORS.success,
     [GAME_STATE.PAUSED]: CONFIG.COLORS.warning,
-    [GAME_STATE.WIN]: CONFIG.COLORS.success,
-    [GAME_STATE.LOSE]: CONFIG.COLORS.danger,
   };
 
   ctx.fillStyle = stateColorMap[state.gameState] || CONFIG.COLORS.text;
@@ -3703,8 +3833,6 @@ function renderStateScreen() {
     ctx.fillText("Press ENTER to start  |  F3: FPS overlay", cx, cy + 42);
   } else if (state.gameState === GAME_STATE.PAUSED) {
     ctx.fillText("Press P / ESC to resume  |  F3: FPS overlay", cx, cy + 42);
-  } else {
-    ctx.fillText("F3: FPS overlay", cx, cy + 42);
   }
 }
 
