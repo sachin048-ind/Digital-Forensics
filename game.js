@@ -278,6 +278,13 @@ const CONFIG = {
     H: 496,
     ANALYZE_DURATION: 1.8,
   },
+  SUBMISSION: {
+    MAX_ATTEMPTS: 3,
+    SCORE_START: 1000,
+    WIN_BONUS: 500,
+    WRONG_SCORE_PENALTY: 150,
+    WRONG_TIME_PENALTY: 10,
+  },
 };
 
 /* ==========================================================================
@@ -315,13 +322,17 @@ const state = {
   fpsFrames: 0,
   showDebugFps: false,
   level: 1,
-  score: 0,
+  score: 1000,
   timer: 0,
   streams: [],
   inventory: [],
   selectedSlot: 0,
   analysis: null, // { itemId, progress, text, typedChars }
   playerPath: [],
+  attemptsLeft: 3,
+  wrongStepIndex: -1, // 0-based index of first wrong step, -1 if none
+  wrongFeedback: "",
+  winAnimProgress: 0, // 0..1 wave traveling along the correct path on WIN
   nearbyEvidenceId: null,
   pickupAnims: [],
   toastText: "",
@@ -390,6 +401,10 @@ function getClearButtonRect() {
   return { x: 544, y: 20, w: 78, h: 28 };
 }
 
+function getSubmitButtonRect() {
+  return { x: 676, y: 20, w: 262, h: 28 };
+}
+
 function tryAddNodeToPath(nodeId) {
   const node = getNodeById(nodeId);
   if (!node) return false;
@@ -410,6 +425,8 @@ function tryAddNodeToPath(nodeId) {
   }
 
   state.playerPath.push(nodeId);
+  state.wrongStepIndex = -1;
+  state.wrongFeedback = "";
   showToast(`PATH +${state.playerPath.length}: ${node.label}`, CONFIG.COLORS.cyan, 1.0);
   return true;
 }
@@ -417,6 +434,8 @@ function tryAddNodeToPath(nodeId) {
 function removeLastPathNode() {
   if (state.playerPath.length === 0) return false;
   const removedId = state.playerPath.pop();
+  state.wrongStepIndex = -1;
+  state.wrongFeedback = "";
   const node = getNodeById(removedId);
   showToast(
     `REMOVED: ${node ? node.label : removedId}`,
@@ -429,8 +448,70 @@ function removeLastPathNode() {
 function clearPlayerPath() {
   if (state.playerPath.length === 0) return false;
   state.playerPath = [];
+  state.wrongStepIndex = -1;
+  state.wrongFeedback = "";
   showToast("PATH CLEARED", CONFIG.COLORS.amber, 1.0);
   return true;
+}
+
+function submitPath() {
+  if (state.gameState !== GAME_STATE.PLAYING) return false;
+  if (state.playerPath.length === 0) {
+    showToast("BUILD A PATH FIRST", CONFIG.COLORS.amber, 1.3);
+    return false;
+  }
+
+  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const expected = levelCfg.intrusionPath;
+
+  // Find the first differing step without revealing the expected node
+  let mismatchIdx = -1;
+  const minLen = Math.min(state.playerPath.length, expected.length);
+  for (let i = 0; i < minLen; i++) {
+    if (state.playerPath[i] !== expected[i]) {
+      mismatchIdx = i;
+      break;
+    }
+  }
+
+  if (mismatchIdx === -1 && state.playerPath.length === expected.length) {
+    // Exact match -> WIN with success animation along the path!
+    state.score += CONFIG.SUBMISSION.WIN_BONUS;
+    state.wrongStepIndex = -1;
+    state.wrongFeedback = "";
+    state.winAnimProgress = 0;
+    setGameState(GAME_STATE.WIN);
+    return true;
+  }
+
+  // Wrong submission: subtract score, apply time penalty, decrement attempts
+  state.score = Math.max(0, state.score - CONFIG.SUBMISSION.WRONG_SCORE_PENALTY);
+  state.timer += CONFIG.SUBMISSION.WRONG_TIME_PENALTY;
+  state.attemptsLeft = Math.max(0, state.attemptsLeft - 1);
+
+  if (mismatchIdx !== -1) {
+    state.wrongStepIndex = mismatchIdx;
+    state.wrongFeedback = `Step ${mismatchIdx + 1} is incorrect`;
+  } else {
+    state.wrongStepIndex = Math.max(0, state.playerPath.length - 1);
+    state.wrongFeedback =
+      state.playerPath.length < expected.length
+        ? `Path incomplete (${state.playerPath.length}/${expected.length} steps)`
+        : `Path too long (expected ${expected.length} steps)`;
+  }
+
+  if (state.attemptsLeft <= 0) {
+    showToast("NO ATTEMPTS LEFT", CONFIG.COLORS.red, 1.8);
+    setGameState(GAME_STATE.LOSE);
+    return false;
+  }
+
+  showToast(
+    `${state.wrongFeedback}  |  -${CONFIG.SUBMISSION.WRONG_SCORE_PENALTY} PTS, +${CONFIG.SUBMISSION.WRONG_TIME_PENALTY}s`,
+    CONFIG.COLORS.red,
+    2.4
+  );
+  return false;
 }
 
 function getNodeCenter(node) {
@@ -516,10 +597,15 @@ function initEvidence(levelId = state.level) {
   });
 
   clues = [];
+  state.score = CONFIG.SUBMISSION.SCORE_START;
   state.inventory = [];
   state.selectedSlot = 0;
   state.analysis = null;
   state.playerPath = [];
+  state.attemptsLeft = CONFIG.SUBMISSION.MAX_ATTEMPTS;
+  state.wrongStepIndex = -1;
+  state.wrongFeedback = "";
+  state.winAnimProgress = 0;
   state.nearbyEvidenceId = null;
   state.pickupAnims = [];
 }
@@ -768,8 +854,12 @@ function handleKeyDown(e) {
   }
 
   if (!e.repeat) {
-    if (e.code === "Enter" && state.gameState === GAME_STATE.MENU) {
-      setGameState(GAME_STATE.PLAYING);
+    if (e.code === "Enter") {
+      if (state.gameState === GAME_STATE.MENU) {
+        setGameState(GAME_STATE.PLAYING);
+      } else if (state.gameState === GAME_STATE.PLAYING) {
+        submitPath();
+      }
     } else if (e.code === "KeyP" || e.code === "Escape") {
       if (state.gameState === GAME_STATE.PLAYING) {
         setGameState(GAME_STATE.PAUSED);
@@ -831,6 +921,17 @@ function handleMouseDown(e) {
   input.mouseY = p.y;
   input.mouseDown = true;
   if (state.gameState === GAME_STATE.PLAYING) {
+    // Clicking the Submit Path button
+    const submitBtn = getSubmitButtonRect();
+    if (
+      p.x >= submitBtn.x &&
+      p.x <= submitBtn.x + submitBtn.w &&
+      p.y >= submitBtn.y &&
+      p.y <= submitBtn.y + submitBtn.h
+    ) {
+      submitPath();
+      return;
+    }
     // Clicking the Clear path button
     const clearBtn = getClearButtonRect();
     if (
@@ -1194,6 +1295,7 @@ function update(dt) {
     case GAME_STATE.PAUSED:
       break;
     case GAME_STATE.WIN:
+      state.winAnimProgress = Math.min(state.winAnimProgress + dt * 0.65, 1);
       break;
     case GAME_STATE.LOSE:
       break;
@@ -1474,6 +1576,81 @@ function renderPathToolbar() {
   ctx.textBaseline = "middle";
   ctx.fillText("CLEAR", btn.x + btn.w / 2, btn.y + btn.h / 2 + 0.5);
 
+  // Clickable Submit Path button (aligned above Analysis Console)
+  const submitBtn = getSubmitButtonRect();
+  const isSubmitHover =
+    input.mouseX >= submitBtn.x &&
+    input.mouseX <= submitBtn.x + submitBtn.w &&
+    input.mouseY >= submitBtn.y &&
+    input.mouseY <= submitBtn.y + submitBtn.h;
+  const canSubmit = curLen > 0 && state.gameState === GAME_STATE.PLAYING;
+
+  traceRoundedRect(submitBtn.x, submitBtn.y, submitBtn.w, submitBtn.h, 6);
+  ctx.fillStyle = canSubmit
+    ? isSubmitHover
+      ? "rgba(57, 255, 136, 0.28)"
+      : "rgba(57, 255, 136, 0.14)"
+    : "rgba(12, 20, 32, 0.55)";
+  ctx.fill();
+  ctx.strokeStyle = canSubmit ? CONFIG.COLORS.neonGreen : "rgba(110, 134, 160, 0.35)";
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = canSubmit ? CONFIG.COLORS.neonGreen : CONFIG.COLORS.muted;
+  ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    `SUBMIT PATH  (${state.attemptsLeft}/${CONFIG.SUBMISSION.MAX_ATTEMPTS} LEFT)`,
+    submitBtn.x + submitBtn.w / 2,
+    submitBtn.y + submitBtn.h / 2 + 0.5
+  );
+
+  ctx.restore();
+}
+
+function renderWinPathAnim() {
+  if (state.gameState !== GAME_STATE.WIN) return;
+  const levelCfg = CONFIG.LEVELS[state.level] || CONFIG.LEVELS[1];
+  const path = levelCfg.intrusionPath;
+  if (path.length < 2) return;
+
+  const segCount = path.length - 1;
+  const scaled = state.winAnimProgress * segCount;
+
+  ctx.save();
+  for (let i = 0; i < segCount; i++) {
+    const segT = Math.min(Math.max(scaled - i, 0), 1);
+    if (segT <= 0) continue;
+
+    const aNode = getNodeById(path[i]);
+    const bNode = getNodeById(path[i + 1]);
+    if (!aNode || !bNode) continue;
+
+    const a = getNodeCenter(aNode);
+    const b = getNodeCenter(bNode);
+    const cx = a.x + (b.x - a.x) * segT;
+    const cy = a.y + (b.y - a.y) * segT;
+
+    ctx.save();
+    ctx.shadowColor = CONFIG.COLORS.neonGreen;
+    ctx.shadowBlur = 18;
+    ctx.strokeStyle = CONFIG.COLORS.neonGreen;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(cx, cy);
+    ctx.stroke();
+
+    // Leading bright pulse orb
+    if (segT < 1) {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -1675,12 +1852,14 @@ function renderNodes(alpha = 1) {
     // Numbered badge if selected in playerPath
     const pathIdx = state.playerPath.indexOf(node.id);
     if (pathIdx !== -1) {
+      const isWrong = pathIdx === state.wrongStepIndex;
+      const badgeColor = isWrong ? CONFIG.COLORS.red : CONFIG.COLORS.neonGreen;
       const bx = node.x + node.w - 4;
       const by = node.y + 4;
       ctx.save();
-      ctx.shadowColor = CONFIG.COLORS.neonGreen;
+      ctx.shadowColor = badgeColor;
       ctx.shadowBlur = 10;
-      ctx.fillStyle = CONFIG.COLORS.neonGreen;
+      ctx.fillStyle = badgeColor;
       ctx.beginPath();
       ctx.arc(bx, by, 12, 0, Math.PI * 2);
       ctx.fill();
@@ -2445,6 +2624,7 @@ function render() {
   renderLinks(mapAlpha);
   renderClueArrows(mapAlpha);
   renderPlayerPathArrows(mapAlpha);
+  renderWinPathAnim();
   renderNodes(mapAlpha);
   renderEvidence(mapAlpha);
   renderPlayer(mapAlpha);
