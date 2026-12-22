@@ -352,6 +352,7 @@ let nodes = [];
 let links = [];
 let evidence = [];
 let clues = [];
+let blockers = [];
 
 const player = {
   x: CONFIG.PLAYER.START_X,
@@ -428,6 +429,40 @@ function restartLevel(levelId = state.level) {
   showToast(`LEVEL ${state.level} RESTARTED`, CONFIG.COLORS.cyan, 1.2);
 }
 
+function initBlockers(levelId = state.level) {
+  const levelCfg = getLevelConfig(levelId);
+  const defs = Array.isArray(levelCfg.blockers) ? levelCfg.blockers : [];
+
+  blockers = defs.map((def, i) => {
+    const hasPath = Array.isArray(def.path) && def.path.length >= 2;
+    const startX = hasPath ? def.path[0].x : def.x ?? CONFIG.MAP_BOUNDS.LEFT + 80;
+    const startY = hasPath ? def.path[0].y : def.y ?? CONFIG.MAP_BOUNDS.TOP + 80;
+    const speed = def.speed ?? 120;
+    let vx = def.vx ?? 0;
+    let vy = def.vy ?? 0;
+
+    if (!hasPath && vx === 0 && vy === 0) {
+      const angle = (Math.PI / 4) + i * 0.9;
+      vx = Math.cos(angle) * speed;
+      vy = Math.sin(angle) * speed;
+    }
+
+    return {
+      x: startX,
+      y: startY,
+      vx,
+      vy,
+      radius: def.radius ?? 16,
+      path: hasPath ? def.path.map((pt) => ({ x: pt.x, y: pt.y })) : [],
+      pathIndex: hasPath ? 1 : 0,
+      speed,
+      kind: def.kind || (hasPath ? "wiper" : "flood"),
+      trail: [],
+      glitchSeed: Math.random() * 100,
+    };
+  });
+}
+
 function loadLevel(levelId = 1) {
   const levelCfg = getLevelConfig(levelId);
   state.level = levelCfg.id;
@@ -435,6 +470,7 @@ function loadLevel(levelId = 1) {
   initNodes(levelCfg.id);
   initLinks(levelCfg.id);
   initEvidence(levelCfg.id);
+  initBlockers(levelCfg.id);
   resetPlayer(levelCfg.id);
 }
 
@@ -1401,6 +1437,60 @@ function updatePlayer(dt) {
   }
 }
 
+function updateBlockers(dt) {
+  const minX = CONFIG.MAP_BOUNDS.LEFT;
+  const maxX = CONFIG.MAP_BOUNDS.RIGHT;
+  const minY = CONFIG.MAP_BOUNDS.TOP;
+  const maxY = CONFIG.MAP_BOUNDS.BOTTOM;
+
+  for (const b of blockers) {
+    if (b.path && b.path.length >= 2) {
+      // Patrol along waypoints
+      const target = b.path[b.pathIndex];
+      const dx = target.x - b.x;
+      const dy = target.y - b.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist <= b.speed * dt + 2) {
+        b.x = target.x;
+        b.y = target.y;
+        b.pathIndex = (b.pathIndex + 1) % b.path.length;
+      } else {
+        b.vx = (dx / dist) * b.speed;
+        b.vy = (dy / dist) * b.speed;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+      }
+    } else {
+      // Bounce around map bounds
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      if (b.x - b.radius < minX) {
+        b.x = minX + b.radius;
+        b.vx = Math.abs(b.vx);
+      } else if (b.x + b.radius > maxX) {
+        b.x = maxX - b.radius;
+        b.vx = -Math.abs(b.vx);
+      }
+
+      if (b.y - b.radius < minY) {
+        b.y = minY + b.radius;
+        b.vy = Math.abs(b.vy);
+      } else if (b.y + b.radius > maxY) {
+        b.y = maxY - b.radius;
+        b.vy = -Math.abs(b.vy);
+      }
+    }
+
+    // Record fading afterimage trail
+    b.trail.unshift({ x: b.x, y: b.y });
+    if (b.trail.length > 14) {
+      b.trail.pop();
+    }
+  }
+}
+
 function updatePickupAnims(dt) {
   for (let i = state.pickupAnims.length - 1; i >= 0; i--) {
     const anim = state.pickupAnims[i];
@@ -1438,6 +1528,7 @@ function update(dt) {
         state.timer += dt;
       }
       updatePlayer(dt);
+      updateBlockers(dt);
       updateAnalysis(dt);
       {
         const nearest = findNearestEvidence();
@@ -2162,6 +2253,92 @@ function renderEvidence(alpha = 1) {
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     ctx.fillText(meta.label, item.x, item.y + r + 4);
+  }
+
+  ctx.restore();
+}
+
+/* ==========================================================================
+   MOVING BLOCKERS (WIPER BOTS / TRAFFIC FLOODS)
+   ========================================================================== */
+function renderBlockers(alpha = 1) {
+  if (!blockers.length) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  for (const b of blockers) {
+    // Subtle patrol route line for waypoint bots
+    if (b.path && b.path.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 59, 92, 0.18)";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.moveTo(b.path[0].x, b.path[0].y);
+      for (let i = 1; i < b.path.length; i++) {
+        ctx.lineTo(b.path[i].x, b.path[i].y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Fading red glitch trail
+    const len = b.trail.length;
+    for (let i = len - 1; i >= 1; i--) {
+      const pt = b.trail[i];
+      const t = 1 - i / len;
+      ctx.save();
+      ctx.fillStyle = `rgba(255, 59, 92, ${(t * 0.25).toFixed(3)})`;
+      const size = b.radius * (0.35 + t * 0.65);
+      ctx.fillRect(pt.x - size * 0.7, pt.y - size * 0.7, size * 1.4, size * 1.4);
+      ctx.restore();
+    }
+
+    // Menacing jittery red glitch shape
+    const jitterX = Math.sin(state.elapsed * 32 + b.glitchSeed) * 2.2;
+    const jitterY = Math.cos(state.elapsed * 27 + b.glitchSeed) * 1.6;
+    const r = b.radius;
+
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.shadowColor = CONFIG.COLORS.red;
+    ctx.shadowBlur = 16;
+
+    // Rotating jagged outer diamond/hexagon
+    ctx.save();
+    ctx.rotate(state.elapsed * 2.8 + b.glitchSeed);
+    ctx.fillStyle = "rgba(38, 6, 14, 0.92)";
+    ctx.strokeStyle = CONFIG.COLORS.red;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    const spikes = b.kind === "flood" ? 8 : 6;
+    for (let s = 0; s < spikes * 2; s++) {
+      const ang = (s / (spikes * 2)) * Math.PI * 2;
+      const rad = s % 2 === 0 ? r + 2 : r * 0.62;
+      const px = Math.cos(ang) * rad;
+      const py = Math.sin(ang) * rad;
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Horizontal glitch slice bars
+    ctx.fillStyle = "rgba(255, 59, 92, 0.75)";
+    ctx.fillRect(-r + jitterX, -4, r * 1.2, 2.5);
+    ctx.fillStyle = "rgba(255, 176, 32, 0.85)";
+    ctx.fillRect(-r * 0.4 - jitterX, 2 + jitterY * 0.4, r * 1.35, 2);
+
+    // Hot warning core
+    ctx.fillStyle = "#ffccd5";
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
   }
 
   ctx.restore();
@@ -3050,6 +3227,7 @@ function render() {
   renderWinPathAnim();
   renderNodes(mapAlpha);
   renderEvidence(mapAlpha);
+  renderBlockers(mapAlpha);
   renderPlayer(mapAlpha);
   renderCollectPrompt();
   renderPickupAnims();
