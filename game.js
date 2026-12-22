@@ -183,6 +183,12 @@ const CONFIG = {
     ACCURACY_FIRST_TRY: 300,
     ACCURACY_PER_ATTEMPT_LEFT: 100,
   },
+  COLLISION: {
+    STUN_DURATION: 1.5,
+    INVULN_DURATION: 2.5,
+    GLITCH_DURATION: 0.55,
+    HIT_SCORE_PENALTY: 100,
+  },
 };
 
 /* ==========================================================================
@@ -346,6 +352,7 @@ const state = {
   toastText: "",
   toastColor: "#ffb020",
   toastUntil: 0,
+  glitchUntil: 0,
 };
 
 let nodes = [];
@@ -361,6 +368,7 @@ const player = {
   vy: 0,
   radius: CONFIG.PLAYER.RADIUS,
   stunnedUntil: 0,
+  invulnUntil: 0,
   targetX: null,
   targetY: null,
   angle: -Math.PI / 2,
@@ -379,10 +387,12 @@ function resetPlayer(levelId = state.level) {
   player.vy = 0;
   player.radius = CONFIG.PLAYER.RADIUS;
   player.stunnedUntil = 0;
+  player.invulnUntil = 0;
   player.targetX = null;
   player.targetY = null;
   player.angle = -Math.PI / 2;
   player.trail = [];
+  state.glitchUntil = 0;
 }
 
 function getNodeById(id) {
@@ -1491,6 +1501,86 @@ function updateBlockers(dt) {
   }
 }
 
+function dropLastInventoryItem() {
+  if (state.inventory.length === 0) return null;
+
+  // Prefer dropping the most recently collected unanalyzed item
+  let dropIdx = -1;
+  for (let i = state.inventory.length - 1; i >= 0; i--) {
+    if (!state.inventory[i].analyzed) {
+      dropIdx = i;
+      break;
+    }
+  }
+  if (dropIdx === -1) {
+    return null; // Don't punish already-analyzed clues
+  }
+
+  const [item] = state.inventory.splice(dropIdx, 1);
+  if (state.analysis && state.analysis.itemId === item.id) {
+    state.analysis = null;
+  }
+
+  // Clamp selection index safely
+  if (state.selectedSlot >= state.inventory.length) {
+    state.selectedSlot = Math.max(0, state.inventory.length - 1);
+  }
+
+  // Restore item to the map near its original position (or safe bounds)
+  item.collected = false;
+  item.x = Math.min(Math.max(item.x, CONFIG.MAP_BOUNDS.LEFT + 22), CONFIG.MAP_BOUNDS.RIGHT - 22);
+  item.y = Math.min(Math.max(item.y, CONFIG.MAP_BOUNDS.TOP + 22), CONFIG.MAP_BOUNDS.BOTTOM - 22);
+  return item;
+}
+
+function checkBlockerCollisions() {
+  if (!blockers.length) return;
+  if (state.elapsed < player.invulnUntil) return;
+
+  for (const b of blockers) {
+    const dx = player.x - b.x;
+    const dy = player.y - b.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < player.radius + b.radius) {
+      // Stun player & grant brief invulnerability
+      player.stunnedUntil = state.elapsed + CONFIG.COLLISION.STUN_DURATION;
+      player.invulnUntil =
+        state.elapsed +
+        CONFIG.COLLISION.STUN_DURATION +
+        CONFIG.COLLISION.INVULN_DURATION;
+      state.glitchUntil = state.elapsed + CONFIG.COLLISION.GLITCH_DURATION;
+
+      // Cancel mouse target & apply slight knockback
+      player.targetX = null;
+      player.targetY = null;
+      const nx = dist > 0.001 ? dx / dist : 1;
+      const ny = dist > 0.001 ? dy / dist : 0;
+      player.vx = nx * 160;
+      player.vy = ny * 160;
+
+      // Score penalty & combo reset
+      const penalty = CONFIG.COLLISION.HIT_SCORE_PENALTY;
+      state.combo = 0;
+      state.scoreBreakdown.wrongPenalty += penalty;
+      addScore(-penalty, player.x, player.y - 18, `-${penalty}`);
+
+      // Drop most recently collected unanalyzed item back onto map
+      const dropped = dropLastInventoryItem();
+      if (dropped) {
+        const meta = CONFIG.EVIDENCE_STYLE.TYPES[dropped.type];
+        showToast(
+          `WIPER HIT! STUNNED 1.5s — DROPPED ${meta ? meta.label : "ITEM"}`,
+          CONFIG.COLORS.red,
+          2.0
+        );
+      } else {
+        showToast("WIPER HIT! STUNNED 1.5s", CONFIG.COLORS.red, 1.8);
+      }
+      break;
+    }
+  }
+}
+
 function updatePickupAnims(dt) {
   for (let i = state.pickupAnims.length - 1; i >= 0; i--) {
     const anim = state.pickupAnims[i];
@@ -1529,6 +1619,7 @@ function update(dt) {
       }
       updatePlayer(dt);
       updateBlockers(dt);
+      checkBlockerCollisions();
       updateAnalysis(dt);
       {
         const nearest = findNearestEvidence();
@@ -2352,7 +2443,13 @@ function renderPlayer(alpha = 1) {
   ctx.globalAlpha = alpha;
 
   const isStunned = state.elapsed < player.stunnedUntil;
-  const primaryColor = isStunned ? CONFIG.COLORS.red : CONFIG.COLORS.cyan;
+  const isInvuln = state.elapsed < player.invulnUntil;
+  const flashOff = isInvuln && Math.floor(state.elapsed * 16) % 2 === 0;
+  const primaryColor = isStunned
+    ? CONFIG.COLORS.red
+    : flashOff
+    ? "#ffffff"
+    : CONFIG.COLORS.cyan;
   const coreColor = isStunned ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
 
   // Click target marker
@@ -2411,7 +2508,20 @@ function renderPlayer(alpha = 1) {
   ctx.translate(player.x, player.y);
   ctx.rotate(player.angle);
   ctx.shadowColor = primaryColor;
-  ctx.shadowBlur = 16;
+  ctx.shadowBlur = isInvuln ? 22 : 16;
+
+  // Invulnerability flashing outer shield ring
+  if (isInvuln) {
+    ctx.save();
+    ctx.strokeStyle = flashOff
+      ? "rgba(255, 255, 255, 0.9)"
+      : "rgba(255, 59, 92, 0.8)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, player.radius + 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Directional diamond/chevron hull
   ctx.fillStyle = "rgba(9, 17, 29, 0.94)";
@@ -3191,6 +3301,30 @@ function renderStateScreen() {
   }
 }
 
+function renderScreenGlitch() {
+  if (state.elapsed >= state.glitchUntil) return;
+  const remaining = (state.glitchUntil - state.elapsed) / CONFIG.COLLISION.GLITCH_DURATION;
+
+  ctx.save();
+  // Subtle red flash tint
+  ctx.fillStyle = `rgba(255, 59, 92, ${(remaining * 0.22).toFixed(3)})`;
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+  // Horizontal glitch slice bars
+  const slices = 7;
+  for (let i = 0; i < slices; i++) {
+    const sy = Math.random() * CONFIG.HEIGHT;
+    const sh = 2 + Math.random() * 10;
+    const alpha = (0.12 + Math.random() * 0.28) * remaining;
+    ctx.fillStyle =
+      i % 2 === 0
+        ? `rgba(255, 59, 92, ${alpha.toFixed(3)})`
+        : `rgba(0, 229, 255, ${alpha.toFixed(3)})`;
+    ctx.fillRect(0, sy, CONFIG.WIDTH, sh);
+  }
+  ctx.restore();
+}
+
 function renderDebugFps() {
   if (!state.showDebugFps) {
     return;
@@ -3241,6 +3375,7 @@ function render() {
   renderPopups();
   renderStateScreen();
   renderHud();
+  renderScreenGlitch();
   renderDebugFps();
 }
 
