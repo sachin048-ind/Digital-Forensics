@@ -235,7 +235,7 @@ const CONFIG = {
     LEFT: 30,
     RIGHT: 930,
     TOP: 68,
-    BOTTOM: 590,
+    BOTTOM: 572,
   },
   PLAYER: {
     START_X: 180,
@@ -246,6 +246,14 @@ const CONFIG = {
     FRICTION: 8.5,
     TRAIL_LENGTH: 16,
     MOUSE_STOP_DIST: 8,
+    COLLECT_RADIUS: 48,
+  },
+  INVENTORY: {
+    MAX_ITEMS: 4,
+    BAR_HEIGHT: 58,
+    SLOT_W: 64,
+    SLOT_H: 42,
+    SLOT_GAP: 10,
   },
 };
 
@@ -287,6 +295,12 @@ const state = {
   score: 0,
   timer: 0,
   streams: [],
+  inventory: [],
+  nearbyEvidenceId: null,
+  pickupAnims: [],
+  toastText: "",
+  toastColor: "#ffb020",
+  toastUntil: 0,
 };
 
 let nodes = [];
@@ -400,6 +414,93 @@ function initEvidence(levelId = state.level) {
       pointsToNode: def.pointsToNode,
     };
   });
+
+  state.inventory = [];
+  state.nearbyEvidenceId = null;
+  state.pickupAnims = [];
+}
+
+function showToast(text, color = CONFIG.COLORS.amber, duration = 1.6) {
+  state.toastText = text;
+  state.toastColor = color;
+  state.toastUntil = state.elapsed + duration;
+}
+
+function findNearestEvidence() {
+  let closest = null;
+  let closestDist = CONFIG.PLAYER.COLLECT_RADIUS;
+
+  for (const item of evidence) {
+    if (item.collected) continue;
+    const d = Math.hypot(item.x - player.x, item.y - player.y);
+    if (d <= closestDist) {
+      closestDist = d;
+      closest = item;
+    }
+  }
+
+  return closest;
+}
+
+function getEvidenceAtPoint(px, py) {
+  const hitR = CONFIG.EVIDENCE_STYLE.RADIUS + 10;
+  for (const item of evidence) {
+    if (item.collected) continue;
+    if (Math.hypot(item.x - px, item.y - py) <= hitR) {
+      return item;
+    }
+  }
+  return null;
+}
+
+function getInventorySlotRect(index) {
+  const max = CONFIG.INVENTORY.MAX_ITEMS;
+  const sw = CONFIG.INVENTORY.SLOT_W;
+  const sh = CONFIG.INVENTORY.SLOT_H;
+  const gap = CONFIG.INVENTORY.SLOT_GAP;
+  const totalW = max * sw + (max - 1) * gap;
+  const startX = (CONFIG.WIDTH - totalW) / 2;
+  const y = CONFIG.HEIGHT - CONFIG.INVENTORY.BAR_HEIGHT + (CONFIG.INVENTORY.BAR_HEIGHT - sh) / 2;
+  return {
+    x: startX + index * (sw + gap),
+    y,
+    w: sw,
+    h: sh,
+  };
+}
+
+function collectEvidence(item) {
+  if (!item || item.collected) return false;
+
+  if (state.inventory.length >= CONFIG.INVENTORY.MAX_ITEMS) {
+    showToast(`INVENTORY FULL (${CONFIG.INVENTORY.MAX_ITEMS}/${CONFIG.INVENTORY.MAX_ITEMS})`, CONFIG.COLORS.amber);
+    return false;
+  }
+
+  const slotIndex = state.inventory.length;
+  const slotRect = getInventorySlotRect(slotIndex);
+  const meta = CONFIG.EVIDENCE_STYLE.TYPES[item.type] || {
+    label: "DATA",
+    color: CONFIG.COLORS.cyan,
+  };
+
+  item.collected = true;
+  state.inventory.push(item);
+
+  state.pickupAnims.push({
+    type: item.type,
+    color: meta.color,
+    label: meta.label,
+    startX: item.x,
+    startY: item.y,
+    endX: slotRect.x + slotRect.w / 2,
+    endY: slotRect.y + slotRect.h / 2,
+    t: 0,
+    duration: 0.45,
+  });
+
+  showToast(`COLLECTED ${meta.label}`, CONFIG.COLORS.neonGreen, 1.1);
+  return true;
 }
 
 function setGameState(nextState) {
@@ -453,6 +554,11 @@ function handleKeyDown(e) {
       } else if (state.gameState === GAME_STATE.PAUSED) {
         setGameState(GAME_STATE.PLAYING);
       }
+    } else if (e.code === "KeyE" && state.gameState === GAME_STATE.PLAYING) {
+      const target = findNearestEvidence();
+      if (target) {
+        collectEvidence(target);
+      }
     }
   }
 
@@ -490,6 +596,15 @@ function handleMouseDown(e) {
   input.mouseY = p.y;
   input.mouseDown = true;
   if (state.gameState === GAME_STATE.PLAYING) {
+    const clickedEv = getEvidenceAtPoint(p.x, p.y);
+    if (
+      clickedEv &&
+      Math.hypot(clickedEv.x - player.x, clickedEv.y - player.y) <=
+        CONFIG.PLAYER.COLLECT_RADIUS
+    ) {
+      collectEvidence(clickedEv);
+      return;
+    }
     player.targetX = p.x;
     player.targetY = p.y;
   }
@@ -775,6 +890,16 @@ function updatePlayer(dt) {
   }
 }
 
+function updatePickupAnims(dt) {
+  for (let i = state.pickupAnims.length - 1; i >= 0; i--) {
+    const anim = state.pickupAnims[i];
+    anim.t += dt / anim.duration;
+    if (anim.t >= 1) {
+      state.pickupAnims.splice(i, 1);
+    }
+  }
+}
+
 function update(dt) {
   state.elapsed += dt;
   state.stateElapsed += dt;
@@ -782,6 +907,7 @@ function update(dt) {
   if (state.gameState !== GAME_STATE.PAUSED) {
     updateStreams(dt);
     updateLinks(dt);
+    updatePickupAnims(dt);
   }
 
   switch (state.gameState) {
@@ -790,6 +916,10 @@ function update(dt) {
     case GAME_STATE.PLAYING:
       state.timer += dt;
       updatePlayer(dt);
+      {
+        const nearest = findNearestEvidence();
+        state.nearbyEvidenceId = nearest ? nearest.id : null;
+      }
       break;
     case GAME_STATE.PAUSED:
       break;
@@ -1301,6 +1431,178 @@ function renderPlayer(alpha = 1) {
   ctx.restore();
 }
 
+/* ==========================================================================
+   PICKUP PROMPT, ANIMATIONS & INVENTORY BAR
+   ========================================================================== */
+function renderCollectPrompt() {
+  if (state.gameState !== GAME_STATE.PLAYING || !state.nearbyEvidenceId) {
+    return;
+  }
+  const item = evidence.find((e) => e.id === state.nearbyEvidenceId && !e.collected);
+  if (!item) return;
+
+  const isFull = state.inventory.length >= CONFIG.INVENTORY.MAX_ITEMS;
+  const text = isFull ? "Inventory full" : "Press E to collect";
+  const borderColor = isFull ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
+
+  ctx.save();
+  ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+  const padX = 8;
+  const boxW = ctx.measureText(text).width + padX * 2;
+  const boxH = 22;
+  const px = Math.min(Math.max(item.x - boxW / 2, 10), CONFIG.WIDTH - boxW - 10);
+  const py = Math.max(item.y - CONFIG.EVIDENCE_STYLE.RADIUS - 32, 10);
+
+  ctx.fillStyle = "rgba(6, 11, 18, 0.92)";
+  traceRoundedRect(px, py, boxW, boxH, 5);
+  ctx.fill();
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = borderColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, px + boxW / 2, py + boxH / 2 + 0.5);
+  ctx.restore();
+}
+
+function renderPickupAnims() {
+  for (const anim of state.pickupAnims) {
+    const p = Math.min(Math.max(anim.t, 0), 1);
+    const ease = 1 - Math.pow(1 - p, 3);
+
+    // Expanding ring burst at pickup origin
+    ctx.save();
+    ctx.strokeStyle = anim.color;
+    ctx.globalAlpha = 1 - p;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(anim.startX, anim.startY, 12 + ease * 28, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Flying orb icon heading to its inventory slot
+    const arcLift = Math.sin(p * Math.PI) * 38;
+    const x = anim.startX + (anim.endX - anim.startX) * ease;
+    const y = anim.startY + (anim.endY - anim.startY) * ease - arcLift;
+
+    ctx.save();
+    ctx.shadowColor = anim.color;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = "rgba(8, 15, 26, 0.95)";
+    ctx.strokeStyle = anim.color;
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.arc(x, y, 11 * (1 - p * 0.25), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    drawEvidenceIcon(anim.type, x, y, anim.color);
+    ctx.restore();
+  }
+}
+
+function renderInventoryBar() {
+  const barH = CONFIG.INVENTORY.BAR_HEIGHT;
+  const barY = CONFIG.HEIGHT - barH;
+
+  ctx.save();
+  // Translucent bottom bar backdrop
+  ctx.fillStyle = "rgba(6, 11, 18, 0.9)";
+  ctx.fillRect(0, barY, CONFIG.WIDTH, barH);
+  ctx.strokeStyle = CONFIG.COLORS.border;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, barY + 0.5);
+  ctx.lineTo(CONFIG.WIDTH, barY + 0.5);
+  ctx.stroke();
+
+  // Left label
+  ctx.fillStyle = CONFIG.COLORS.cyan;
+  ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    `INVENTORY  ${state.inventory.length}/${CONFIG.INVENTORY.MAX_ITEMS}`,
+    22,
+    barY + barH / 2
+  );
+
+  // Slots
+  for (let i = 0; i < CONFIG.INVENTORY.MAX_ITEMS; i++) {
+    const rect = getInventorySlotRect(i);
+    const item = state.inventory[i];
+
+    traceRoundedRect(rect.x, rect.y, rect.w, rect.h, 6);
+    if (item) {
+      const meta = CONFIG.EVIDENCE_STYLE.TYPES[item.type] || {
+        label: "DATA",
+        color: CONFIG.COLORS.cyan,
+      };
+      ctx.fillStyle = "rgba(11, 22, 36, 0.95)";
+      ctx.fill();
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      drawEvidenceIcon(item.type, rect.x + 20, rect.y + rect.h / 2, meta.color);
+
+      ctx.fillStyle = meta.color;
+      ctx.font = "bold 10px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(meta.label, rect.x + 33, rect.y + rect.h / 2 + 0.5);
+    } else {
+      ctx.fillStyle = "rgba(12, 20, 32, 0.55)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(110, 134, 160, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(110, 134, 160, 0.45)";
+      ctx.font = "10px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${i + 1}`, rect.x + rect.w / 2, rect.y + rect.h / 2 + 0.5);
+    }
+  }
+
+  // Right-side controls hint
+  ctx.fillStyle = CONFIG.COLORS.muted;
+  ctx.font = "11px ui-monospace, Consolas, monospace";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.fillText("E / CLICK: Collect  |  P: Pause", CONFIG.WIDTH - 22, barY + barH / 2);
+
+  ctx.restore();
+}
+
+function renderToast() {
+  if (!state.toastText || state.elapsed >= state.toastUntil) {
+    return;
+  }
+  ctx.save();
+  ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+  const padX = 12;
+  const boxW = ctx.measureText(state.toastText).width + padX * 2;
+  const boxH = 26;
+  const x = (CONFIG.WIDTH - boxW) / 2;
+  const y = CONFIG.HEIGHT - CONFIG.INVENTORY.BAR_HEIGHT - 36;
+
+  ctx.fillStyle = "rgba(6, 11, 18, 0.9)";
+  traceRoundedRect(x, y, boxW, boxH, 6);
+  ctx.fill();
+  ctx.strokeStyle = state.toastColor;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = state.toastColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(state.toastText, x + boxW / 2, y + boxH / 2 + 0.5);
+  ctx.restore();
+}
+
 function renderStateScreen() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -1309,9 +1611,6 @@ function renderStateScreen() {
   const cy = CONFIG.HEIGHT / 2;
 
   if (state.gameState === GAME_STATE.PLAYING) {
-    ctx.fillStyle = CONFIG.COLORS.muted;
-    ctx.font = "12px ui-monospace, Consolas, monospace";
-    ctx.fillText("P / ESC: Pause  |  F3: FPS overlay", cx, CONFIG.HEIGHT - 22);
     return;
   }
 
@@ -1379,6 +1678,12 @@ function render() {
   renderNodes(mapAlpha);
   renderEvidence(mapAlpha);
   renderPlayer(mapAlpha);
+  renderCollectPrompt();
+  renderPickupAnims();
+  if (state.gameState !== GAME_STATE.MENU) {
+    renderInventoryBar();
+  }
+  renderToast();
   renderStateScreen();
   renderDebugFps();
 }
