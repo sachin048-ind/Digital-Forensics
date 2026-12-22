@@ -138,6 +138,22 @@ const CONFIG = {
     PACKET_COLOR: "#39ff88",
     PACKET_RADIUS: 3.2,
   },
+  MAP_BOUNDS: {
+    LEFT: 30,
+    RIGHT: 930,
+    TOP: 68,
+    BOTTOM: 590,
+  },
+  PLAYER: {
+    START_X: 180,
+    START_Y: 295,
+    RADIUS: 14,
+    ACCEL: 1700,
+    MAX_SPEED: 310,
+    FRICTION: 8.5,
+    TRAIL_LENGTH: 16,
+    MOUSE_STOP_DIST: 8,
+  },
 };
 
 /* ==========================================================================
@@ -182,6 +198,32 @@ const state = {
 
 let nodes = [];
 let links = [];
+
+const player = {
+  x: CONFIG.PLAYER.START_X,
+  y: CONFIG.PLAYER.START_Y,
+  vx: 0,
+  vy: 0,
+  radius: CONFIG.PLAYER.RADIUS,
+  stunnedUntil: 0,
+  targetX: null,
+  targetY: null,
+  angle: -Math.PI / 2,
+  trail: [],
+};
+
+function resetPlayer() {
+  player.x = CONFIG.PLAYER.START_X;
+  player.y = CONFIG.PLAYER.START_Y;
+  player.vx = 0;
+  player.vy = 0;
+  player.radius = CONFIG.PLAYER.RADIUS;
+  player.stunnedUntil = 0;
+  player.targetX = null;
+  player.targetY = null;
+  player.angle = -Math.PI / 2;
+  player.trail = [];
+}
 
 function getNodeById(id) {
   return nodes.find((n) => n.id === id) || null;
@@ -261,6 +303,15 @@ const input = {
 };
 
 function handleKeyDown(e) {
+  if (
+    e.code === "ArrowUp" ||
+    e.code === "ArrowDown" ||
+    e.code === "ArrowLeft" ||
+    e.code === "ArrowRight"
+  ) {
+    e.preventDefault();
+  }
+
   if (e.code === "F3") {
     e.preventDefault();
     if (!e.repeat) {
@@ -302,13 +353,22 @@ function handleMouseMove(e) {
   const p = getCanvasPoint(e);
   input.mouseX = p.x;
   input.mouseY = p.y;
+  if (input.mouseDown && state.gameState === GAME_STATE.PLAYING) {
+    player.targetX = p.x;
+    player.targetY = p.y;
+  }
 }
 
 function handleMouseDown(e) {
+  if (e.button !== 0) return;
   const p = getCanvasPoint(e);
   input.mouseX = p.x;
   input.mouseY = p.y;
   input.mouseDown = true;
+  if (state.gameState === GAME_STATE.PLAYING) {
+    player.targetX = p.x;
+    player.targetY = p.y;
+  }
 }
 
 function handleMouseUp() {
@@ -493,6 +553,104 @@ function updateLinks(dt) {
   }
 }
 
+function updatePlayer(dt) {
+  const isStunned = state.elapsed < player.stunnedUntil;
+  let ax = 0;
+  let ay = 0;
+
+  if (!isStunned) {
+    let keyX = 0;
+    let keyY = 0;
+    if (input.keys.has("KeyW") || input.keys.has("ArrowUp")) keyY -= 1;
+    if (input.keys.has("KeyS") || input.keys.has("ArrowDown")) keyY += 1;
+    if (input.keys.has("KeyA") || input.keys.has("ArrowLeft")) keyX -= 1;
+    if (input.keys.has("KeyD") || input.keys.has("ArrowRight")) keyX += 1;
+
+    if (keyX !== 0 || keyY !== 0) {
+      // Keyboard overrides click target immediately
+      player.targetX = null;
+      player.targetY = null;
+      const len = Math.hypot(keyX, keyY);
+      ax = (keyX / len) * CONFIG.PLAYER.ACCEL;
+      ay = (keyY / len) * CONFIG.PLAYER.ACCEL;
+    } else if (player.targetX !== null && player.targetY !== null) {
+      const dx = player.targetX - player.x;
+      const dy = player.targetY - player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= CONFIG.PLAYER.MOUSE_STOP_DIST) {
+        if (!input.mouseDown) {
+          player.targetX = null;
+          player.targetY = null;
+        }
+      } else {
+        ax = (dx / dist) * CONFIG.PLAYER.ACCEL;
+        ay = (dy / dist) * CONFIG.PLAYER.ACCEL;
+      }
+    }
+  }
+
+  // Apply acceleration
+  player.vx += ax * dt;
+  player.vy += ay * dt;
+
+  // Apply smooth exponential friction
+  const damping = Math.exp(-CONFIG.PLAYER.FRICTION * dt);
+  if (ax === 0 && ay === 0) {
+    player.vx *= damping;
+    player.vy *= damping;
+  } else {
+    player.vx *= Math.exp(-CONFIG.PLAYER.FRICTION * 0.45 * dt);
+    player.vy *= Math.exp(-CONFIG.PLAYER.FRICTION * 0.45 * dt);
+  }
+
+  // Clamp max speed
+  const speed = Math.hypot(player.vx, player.vy);
+  if (speed > CONFIG.PLAYER.MAX_SPEED) {
+    const scale = CONFIG.PLAYER.MAX_SPEED / speed;
+    player.vx *= scale;
+    player.vy *= scale;
+  } else if (speed < 4 && ax === 0 && ay === 0) {
+    player.vx = 0;
+    player.vy = 0;
+  }
+
+  player.x += player.vx * dt;
+  player.y += player.vy * dt;
+
+  // Clamp to map bounds
+  const minX = CONFIG.MAP_BOUNDS.LEFT + player.radius;
+  const maxX = CONFIG.MAP_BOUNDS.RIGHT - player.radius;
+  const minY = CONFIG.MAP_BOUNDS.TOP + player.radius;
+  const maxY = CONFIG.MAP_BOUNDS.BOTTOM - player.radius;
+
+  if (player.x < minX) {
+    player.x = minX;
+    player.vx = 0;
+  } else if (player.x > maxX) {
+    player.x = maxX;
+    player.vx = 0;
+  }
+
+  if (player.y < minY) {
+    player.y = minY;
+    player.vy = 0;
+  } else if (player.y > maxY) {
+    player.y = maxY;
+    player.vy = 0;
+  }
+
+  // Orient drone smoothly toward velocity
+  if (Math.hypot(player.vx, player.vy) > 12) {
+    player.angle = Math.atan2(player.vy, player.vx);
+  }
+
+  // Record trailing glow positions
+  player.trail.unshift({ x: player.x, y: player.y });
+  if (player.trail.length > CONFIG.PLAYER.TRAIL_LENGTH) {
+    player.trail.pop();
+  }
+}
+
 function update(dt) {
   state.elapsed += dt;
   state.stateElapsed += dt;
@@ -507,6 +665,7 @@ function update(dt) {
       break;
     case GAME_STATE.PLAYING:
       state.timer += dt;
+      updatePlayer(dt);
       break;
     case GAME_STATE.PAUSED:
       break;
@@ -792,6 +951,98 @@ function renderNodes(alpha = 1) {
   ctx.restore();
 }
 
+/* ==========================================================================
+   PLAYER DRONE
+   ========================================================================== */
+function renderPlayer(alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const isStunned = state.elapsed < player.stunnedUntil;
+  const primaryColor = isStunned ? CONFIG.COLORS.red : CONFIG.COLORS.cyan;
+  const coreColor = isStunned ? CONFIG.COLORS.amber : CONFIG.COLORS.neonGreen;
+
+  // Click target marker
+  if (
+    state.gameState === GAME_STATE.PLAYING &&
+    player.targetX !== null &&
+    player.targetY !== null
+  ) {
+    const pulse = 1 + Math.sin(state.elapsed * 8) * 0.15;
+    ctx.save();
+    ctx.strokeStyle = "rgba(0, 229, 255, 0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(player.targetX, player.targetY, 10 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(player.targetX - 5, player.targetY);
+    ctx.lineTo(player.targetX + 5, player.targetY);
+    ctx.moveTo(player.targetX, player.targetY - 5);
+    ctx.lineTo(player.targetX, player.targetY + 5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Trailing glow
+  const len = player.trail.length;
+  for (let i = len - 1; i >= 1; i--) {
+    const pt = player.trail[i];
+    const t = 1 - i / len;
+    ctx.save();
+    ctx.fillStyle = isStunned
+      ? `rgba(255, 59, 92, ${(t * 0.28).toFixed(3)})`
+      : `rgba(0, 229, 255, ${(t * 0.3).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, player.radius * (0.28 + t * 0.55), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Subtle dashed outer scan ring
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(state.elapsed * 1.4);
+  ctx.strokeStyle = isStunned
+    ? "rgba(255, 59, 92, 0.65)"
+    : "rgba(57, 255, 136, 0.48)";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.arc(0, 0, player.radius + 5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Drone / cursor body
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(player.angle);
+  ctx.shadowColor = primaryColor;
+  ctx.shadowBlur = 16;
+
+  // Directional diamond/chevron hull
+  ctx.fillStyle = "rgba(9, 17, 29, 0.94)";
+  ctx.strokeStyle = primaryColor;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(player.radius + 2, 0);
+  ctx.lineTo(-player.radius * 0.65, -player.radius * 0.85);
+  ctx.lineTo(-player.radius * 0.35, 0);
+  ctx.lineTo(-player.radius * 0.65, player.radius * 0.85);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Inner glowing sensor core
+  ctx.fillStyle = coreColor;
+  ctx.beginPath();
+  ctx.arc(1, 0, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
 function renderStateScreen() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -868,6 +1119,7 @@ function render() {
   renderBackground();
   renderLinks(mapAlpha);
   renderNodes(mapAlpha);
+  renderPlayer(mapAlpha);
   renderStateScreen();
   renderDebugFps();
 }
@@ -896,6 +1148,7 @@ function init() {
   initStreams();
   initNodes();
   initLinks(state.level);
+  resetPlayer();
   bindInput();
   requestAnimationFrame(loop);
 }
